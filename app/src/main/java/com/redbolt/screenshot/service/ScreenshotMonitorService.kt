@@ -12,6 +12,8 @@ import com.redbolt.screenshot.detector.ScreenshotDetector
 import com.redbolt.screenshot.handler.ScreenshotNotifier
 import com.redbolt.screenshot.handler.ScreenshotPreferences
 import com.redbolt.screenshot.handler.ScreenshotPromptLauncher
+import com.redbolt.screenshot.overlay.ScreenshotOverlay
+import android.provider.Settings
 
 class ScreenshotMonitorService : LifecycleService() {
     private var detector: ScreenshotDetector? = null
@@ -42,6 +44,13 @@ class ScreenshotMonitorService : LifecycleService() {
     private fun onScreenshotDetected(uri: Uri) {
         SystemPreviewDismissAccessibilityService.scheduleIfEnabled(this)
         val prefs = ScreenshotPreferences(this)
+        if (prefs.floatingStackEnabled) {
+            if (Settings.canDrawOverlays(this)) {
+                ScreenshotPromptLauncher.show(this, uri)
+                return
+            }
+            ScreenshotOverlay.captureStackOnly(this, uri, prefs.stackItemLimit)
+        }
         if (!prefs.showInstantPrompt) {
             ScreenshotNotifier.showPrompt(this, uri)
             return

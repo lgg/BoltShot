@@ -38,6 +38,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -48,12 +49,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.redbolt.screenshot.accessibility.SystemPreviewDismissAccessibilityService
+import com.redbolt.screenshot.accessibility.DropAccessibilityService
 import com.redbolt.screenshot.handler.BoltThemeId
 import com.redbolt.screenshot.handler.PromptAction
 import com.redbolt.screenshot.handler.PromptPosition
 import com.redbolt.screenshot.handler.ScreenshotActions
 import com.redbolt.screenshot.handler.ScreenshotPreferences
 import com.redbolt.screenshot.handler.ScreenshotPromptLauncher
+import com.redbolt.screenshot.drop.DropSettings
+import com.redbolt.screenshot.drop.DropMethodSetting
+import com.redbolt.screenshot.drop.DropMethodIds
+import com.redbolt.screenshot.drop.FileDropDiagnostics
+import com.redbolt.screenshot.drop.ScreenshotRepository
+import com.redbolt.screenshot.overlay.ScreenshotOverlay
 import com.redbolt.screenshot.service.ScreenshotMonitorService
 import com.redbolt.screenshot.ui.theme.BoltScreenshotTheme
 import com.redbolt.screenshot.ui.theme.BoltTheme
@@ -64,6 +72,7 @@ import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     private val app by lazy { application as ScreenshotApplication }
+    private val dropSettings by lazy { DropSettings(this) }
 
     private var monitorEnabled by mutableStateOf(true)
     private var instantPrompt by mutableStateOf(true)
@@ -76,6 +85,15 @@ class MainActivity : ComponentActivity() {
     private var selectedTheme by mutableStateOf(BoltThemeId.BOLT_RED)
     private var copyRowOnTop by mutableStateOf(true)
     private var dismissSystemPreview by mutableStateOf(false)
+    private var floatingStackEnabled by mutableStateOf(true)
+    private var showStackCounter by mutableStateOf(true)
+    private var allowStackDelete by mutableStateOf(true)
+    private var allowStackSwipeDismiss by mutableStateOf(true)
+    private var stackAutoDelete by mutableStateOf(false)
+    private var stackItemLimit by mutableFloatStateOf(10f)
+    private var useCustomTrackingDrag by mutableStateOf(false)
+    private var dropMethods by mutableStateOf<List<DropMethodSetting>>(emptyList())
+    private var recentDropDiagnostics by mutableStateOf<List<String>>(emptyList())
     private var systemPreviewDismissDelayMs by mutableFloatStateOf(
         ScreenshotPreferences.DEFAULT_SYSTEM_PREVIEW_DISMISS_DELAY_MS.toFloat(),
     )
@@ -84,6 +102,7 @@ class MainActivity : ComponentActivity() {
     private var hasOverlayPermission by mutableStateOf(false)
     private var hasAllFilesAccess by mutableStateOf(false)
     private var hasAccessibilityDismiss by mutableStateOf(false)
+    private var hasDropAccessibility by mutableStateOf(false)
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -101,6 +120,8 @@ class MainActivity : ComponentActivity() {
         hasOverlayPermission = Settings.canDrawOverlays(this)
         hasAllFilesAccess = ScreenshotActions.hasAllFilesAccess(this)
         hasAccessibilityDismiss = SystemPreviewDismissAccessibilityService.isEnabled(this)
+        hasDropAccessibility = DropAccessibilityService.isEnabled(this)
+        recentDropDiagnostics = FileDropDiagnostics(this).recentDescriptions()
         enableEdgeToEdge()
 
         if (!hasMediaPermission || !hasNotificationPermission) {
@@ -259,6 +280,170 @@ class MainActivity : ComponentActivity() {
                         color = colors.accent,
                         fontSize = 11.sp,
                     )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    SettingRow(
+                        title = getString(R.string.stack_mode_title),
+                        subtitle = getString(R.string.stack_mode_subtitle),
+                        checked = floatingStackEnabled,
+                        onCheckedChange = {
+                            floatingStackEnabled = it
+                            app.preferences.floatingStackEnabled = it
+                            if (it) ScreenshotOverlay.refreshStack() else ScreenshotOverlay.hide(this@MainActivity)
+                        },
+                    )
+                    if (floatingStackEnabled) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        SettingRow(
+                            title = getString(R.string.smart_drop_accessibility_title),
+                            subtitle = if (hasDropAccessibility) getString(R.string.smart_drop_accessibility_on) else getString(R.string.smart_drop_accessibility_off),
+                            checked = hasDropAccessibility,
+                            onCheckedChange = { DropAccessibilityService.openSettings(this@MainActivity) },
+                        )
+                        Text(
+                            text = getString(R.string.stack_limit_title, stackItemLimit.roundToInt()),
+                            fontFamily = BodyFont,
+                            color = colors.textPrimary,
+                            fontSize = 10.sp,
+                            modifier = Modifier.padding(top = 12.dp),
+                        )
+                        Slider(
+                            value = stackItemLimit,
+                            onValueChange = { stackItemLimit = it },
+                            onValueChangeFinished = {
+                                val limit = stackItemLimit.roundToInt()
+                                app.preferences.stackItemLimit = limit
+                                Thread {
+                                    ScreenshotRepository(this@MainActivity).trimToLimit(limit)
+                                    runOnUiThread { ScreenshotOverlay.refreshStack() }
+                                }.start()
+                            },
+                            valueRange = 1f..100f,
+                            steps = 98,
+                            colors = SliderDefaults.colors(thumbColor = colors.textPrimary, activeTrackColor = colors.accent, inactiveTrackColor = colors.surface),
+                        )
+                        if (!hasDropAccessibility) {
+                            SettingsButton(
+                                label = getString(R.string.smart_drop_enable),
+                                primary = false,
+                                onClick = { DropAccessibilityService.openSettings(this@MainActivity) },
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        SettingRow(
+                            title = getString(R.string.stack_counter_title),
+                            subtitle = getString(R.string.stack_counter_subtitle),
+                            checked = showStackCounter,
+                            onCheckedChange = { showStackCounter = it; app.preferences.showStackCounter = it; ScreenshotOverlay.refreshStack() },
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        SettingRow(
+                            title = getString(R.string.custom_drag_title),
+                            subtitle = getString(R.string.custom_drag_subtitle),
+                            checked = useCustomTrackingDrag,
+                            onCheckedChange = {
+                                useCustomTrackingDrag = it
+                                app.preferences.useCustomTrackingDrag = it
+                                ScreenshotOverlay.refreshStack()
+                            },
+                        )
+                        Text(
+                            text = getString(R.string.drop_methods_title),
+                            fontFamily = DotoFont,
+                            color = colors.accent,
+                            fontSize = 10.sp,
+                            modifier = Modifier.padding(top = 18.dp, bottom = 8.dp),
+                        )
+                        Text(
+                            text = getString(R.string.drop_methods_subtitle),
+                            fontFamily = BodyFont,
+                            color = colors.textMuted,
+                            fontSize = 9.sp,
+                        )
+                        dropMethods.forEachIndexed { index, method ->
+                            DropMethodSettingRow(
+                                title = getString(when (method.id) {
+                                    DropMethodIds.NATIVE -> R.string.drop_native_title
+                                    DropMethodIds.SMART -> R.string.drop_smart_title
+                                    DropMethodIds.IME -> R.string.drop_ime_title
+                                    else -> R.string.drop_clipboard_title
+                                }),
+                                subtitle = getString(when (method.id) {
+                                    DropMethodIds.NATIVE -> R.string.drop_native_subtitle
+                                    DropMethodIds.SMART -> if (hasDropAccessibility) R.string.drop_smart_subtitle_on else R.string.drop_smart_subtitle_off
+                                    DropMethodIds.IME -> R.string.drop_ime_subtitle
+                                    else -> R.string.drop_clipboard_subtitle
+                                }),
+                                checked = method.enabled,
+                                canMoveUp = index > 0,
+                                canMoveDown = index < dropMethods.lastIndex,
+                                onToggle = { enabled ->
+                                    dropSettings.setEnabled(method.id, enabled)
+                                    dropMethods = dropSettings.methods()
+                                    ScreenshotOverlay.refreshStack()
+                                },
+                                onMoveUp = { moveDropMethod(index, index - 1) },
+                                onMoveDown = { moveDropMethod(index, index + 1) },
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        SettingRow(
+                            title = getString(R.string.stack_delete_title),
+                            subtitle = getString(R.string.stack_delete_subtitle),
+                            checked = allowStackDelete,
+                            onCheckedChange = { allowStackDelete = it; app.preferences.allowStackDelete = it; ScreenshotOverlay.refreshStack() },
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        SettingRow(
+                            title = getString(R.string.stack_swipe_title),
+                            subtitle = getString(R.string.stack_swipe_subtitle),
+                            checked = allowStackSwipeDismiss,
+                            onCheckedChange = { allowStackSwipeDismiss = it; app.preferences.allowStackSwipeDismiss = it; ScreenshotOverlay.refreshStack() },
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        SettingRow(
+                            title = getString(R.string.stack_auto_delete_title),
+                            subtitle = getString(R.string.stack_auto_delete_subtitle),
+                            checked = stackAutoDelete,
+                            onCheckedChange = { stackAutoDelete = it; app.preferences.stackAutoDelete = it; ScreenshotOverlay.refreshStack() },
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        SettingsButton(
+                            label = getString(R.string.stack_clear_button),
+                            primary = false,
+                            onClick = {
+                                Thread {
+                                    ScreenshotRepository(this@MainActivity).clear()
+                                    runOnUiThread { ScreenshotOverlay.refreshStack() }
+                                }.start()
+                            },
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        SettingsButton(
+                            label = getString(R.string.drop_reset_button),
+                            primary = false,
+                            onClick = {
+                                dropSettings.reset()
+                                dropMethods = dropSettings.methods()
+                                ScreenshotOverlay.refreshStack()
+                            },
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        SettingsButton(
+                            label = getString(R.string.drop_diagnostics_clear_button),
+                            primary = false,
+                            onClick = {
+                                FileDropDiagnostics(this@MainActivity).clear()
+                                recentDropDiagnostics = emptyList()
+                            },
+                        )
+                        Text(
+                            text = if (recentDropDiagnostics.isEmpty()) getString(R.string.drop_diagnostics_empty) else recentDropDiagnostics.joinToString("\n"),
+                            fontFamily = BodyFont,
+                            color = colors.textMuted,
+                            fontSize = 9.sp,
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        )
+                    }
                     Spacer(modifier = Modifier.height(16.dp))
                     Text(
                         text = getString(R.string.action_order_title),
@@ -516,6 +701,8 @@ class MainActivity : ComponentActivity() {
         hasOverlayPermission = Settings.canDrawOverlays(this)
         hasAllFilesAccess = ScreenshotActions.hasAllFilesAccess(this)
         hasAccessibilityDismiss = SystemPreviewDismissAccessibilityService.isEnabled(this)
+        hasDropAccessibility = DropAccessibilityService.isEnabled(this)
+        recentDropDiagnostics = FileDropDiagnostics(this).recentDescriptions()
         if (monitorEnabled && hasMediaPermission) {
             ScreenshotMonitorService.start(this)
         }
@@ -532,6 +719,15 @@ class MainActivity : ComponentActivity() {
         selectedTheme = app.preferences.themeId
         copyRowOnTop = app.preferences.copyRowOnTop
         dismissSystemPreview = app.preferences.dismissSystemPreview
+        floatingStackEnabled = app.preferences.floatingStackEnabled
+        showStackCounter = app.preferences.showStackCounter
+        allowStackDelete = app.preferences.allowStackDelete
+        allowStackSwipeDismiss = app.preferences.allowStackSwipeDismiss
+        stackAutoDelete = app.preferences.stackAutoDelete
+        stackItemLimit = app.preferences.stackItemLimit.toFloat()
+        useCustomTrackingDrag = app.preferences.useCustomTrackingDrag
+        dropMethods = dropSettings.methods()
+        recentDropDiagnostics = FileDropDiagnostics(this).recentDescriptions()
         systemPreviewDismissDelayMs = app.preferences.systemPreviewDismissDelayMs.toFloat()
     }
 
@@ -542,6 +738,13 @@ class MainActivity : ComponentActivity() {
                 Uri.parse("package:$packageName"),
             ),
         )
+    }
+
+    private fun moveDropMethod(from: Int, to: Int) {
+        if (to !in dropMethods.indices || from !in dropMethods.indices) return
+        val moved = dropMethods.toMutableList().apply { add(to, removeAt(from)) }
+        dropSettings.setOrder(moved.map(DropMethodSetting::id))
+        dropMethods = dropSettings.methods()
     }
 
     private fun syncMonitorState() {
@@ -660,6 +863,36 @@ private fun SettingRow(
                 checkedTrackColor = colors.accent,
             ),
         )
+    }
+}
+
+@Composable
+private fun DropMethodSettingRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    onToggle: (Boolean) -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
+) {
+    val colors = BoltTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(title, fontFamily = BodyFont, color = colors.textPrimary, fontSize = 10.sp)
+            Text(subtitle, fontFamily = BodyFont, color = colors.textMuted, fontSize = 8.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text("↑", color = if (canMoveUp) colors.accent else colors.textMuted.copy(alpha = 0.35f),
+                    modifier = Modifier.clickable(enabled = canMoveUp, onClick = onMoveUp).padding(4.dp))
+                Text("↓", color = if (canMoveDown) colors.accent else colors.textMuted.copy(alpha = 0.35f),
+                    modifier = Modifier.clickable(enabled = canMoveDown, onClick = onMoveDown).padding(4.dp))
+            }
+        }
+        Switch(checked = checked, onCheckedChange = onToggle)
     }
 }
 

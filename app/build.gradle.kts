@@ -10,11 +10,11 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.redbolt.screenshot"
+    applicationId = "com.lgg.boltshot"
     minSdk = 26
     targetSdk = 36
-    versionCode = 25
-    versionName = "1.5.0"
+    versionCode = 26
+    versionName = "1.6.0"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
@@ -30,7 +30,6 @@ android {
   buildTypes {
     release {
       isMinifyEnabled = false
-      signingConfig = signingConfigs.getByName("debugConfig")
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
     debug {
@@ -60,6 +59,7 @@ dependencies {
   implementation(libs.androidx.savedstate)
   implementation(libs.androidx.lifecycle.service)
   testImplementation(libs.junit)
+  testImplementation(libs.robolectric)
   debugImplementation(libs.androidx.compose.ui.tooling)
 }
 

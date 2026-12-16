@@ -41,6 +41,42 @@ class ScreenshotPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_DISMISS_SYSTEM_PREVIEW, false)
         set(value) = prefs.edit().putBoolean(KEY_DISMISS_SYSTEM_PREVIEW, value).apply()
 
+    var floatingStackEnabled: Boolean
+        get() = prefs.getBoolean(KEY_STACK_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_STACK_ENABLED, value).apply()
+
+    var showStackCounter: Boolean
+        get() = prefs.getBoolean(KEY_STACK_COUNTER, true)
+        set(value) = prefs.edit().putBoolean(KEY_STACK_COUNTER, value).apply()
+
+    var allowStackDelete: Boolean
+        get() = prefs.getBoolean(KEY_STACK_DELETE, true)
+        set(value) = prefs.edit().putBoolean(KEY_STACK_DELETE, value).apply()
+
+    var allowStackSwipeDismiss: Boolean
+        get() = prefs.getBoolean(KEY_STACK_SWIPE, true)
+        set(value) = prefs.edit().putBoolean(KEY_STACK_SWIPE, value).apply()
+
+    var stackAutoDelete: Boolean
+        get() = prefs.getBoolean(KEY_STACK_AUTO_DELETE, false)
+        set(value) = prefs.edit().putBoolean(KEY_STACK_AUTO_DELETE, value).apply()
+
+    var stackPositionX: Int
+        get() = prefs.getInt(KEY_STACK_POSITION_X, -1)
+        set(value) = prefs.edit().putInt(KEY_STACK_POSITION_X, value.coerceAtLeast(0)).apply()
+
+    var stackPositionY: Int
+        get() = prefs.getInt(KEY_STACK_POSITION_Y, -1)
+        set(value) = prefs.edit().putInt(KEY_STACK_POSITION_Y, value.coerceAtLeast(0)).apply()
+
+    var stackItemLimit: Int
+        get() = prefs.getInt(KEY_STACK_LIMIT, 10).coerceIn(1, 100)
+        set(value) = prefs.edit().putInt(KEY_STACK_LIMIT, value.coerceIn(1, 100)).apply()
+
+    var useCustomTrackingDrag: Boolean
+        get() = prefs.getBoolean(KEY_CUSTOM_TRACKING_DRAG, false)
+        set(value) = prefs.edit().putBoolean(KEY_CUSTOM_TRACKING_DRAG, value).apply()
+
     var systemPreviewDismissDelayMs: Long
         get() = prefs.getLong(KEY_SYSTEM_PREVIEW_DISMISS_DELAY_MS, DEFAULT_SYSTEM_PREVIEW_DISMISS_DELAY_MS)
         set(value) = prefs.edit()
@@ -77,6 +113,15 @@ class ScreenshotPreferences(context: Context) {
         private const val KEY_THEME_ID = "theme_id"
         private const val KEY_COPY_ROW_ON_TOP = "copy_row_on_top"
         private const val KEY_DISMISS_SYSTEM_PREVIEW = "dismiss_system_preview"
+        private const val KEY_STACK_ENABLED = "floating_stack_enabled"
+        private const val KEY_STACK_COUNTER = "stack_counter_enabled"
+        private const val KEY_STACK_DELETE = "stack_delete_enabled"
+        private const val KEY_STACK_SWIPE = "stack_swipe_enabled"
+        private const val KEY_STACK_AUTO_DELETE = "stack_auto_delete"
+        private const val KEY_STACK_POSITION_X = "stack_position_x"
+        private const val KEY_STACK_POSITION_Y = "stack_position_y"
+        private const val KEY_STACK_LIMIT = "stack_item_limit"
+        private const val KEY_CUSTOM_TRACKING_DRAG = "custom_tracking_drag"
         private const val KEY_SYSTEM_PREVIEW_DISMISS_DELAY_MS = "system_preview_dismiss_delay_ms"
         private const val KEY_SAVED_URIS = "saved_uris"
         private const val KEY_PENDING_SHARE_DELETE_URI = "pending_share_delete_uri"
