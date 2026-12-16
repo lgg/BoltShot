@@ -16,7 +16,6 @@ import com.redbolt.screenshot.drop.TargetHighlighterRegistry
 import android.os.SystemClock
 import android.os.Handler
 import android.os.Looper
-import android.os.CountDownLatch
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.net.Uri

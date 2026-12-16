@@ -54,7 +54,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import com.redbolt.screenshot.drop.DropDiagnostics
-import com.redbolt.screenshot.drop.AccessibilityTargetHighlighter
 import com.redbolt.screenshot.drop.DropPipeline
 import com.redbolt.screenshot.drop.DropPipelineProvider
 import com.redbolt.screenshot.drop.DropRequest
@@ -71,6 +70,7 @@ import com.redbolt.screenshot.drop.ScreenshotRepository
 import com.redbolt.screenshot.drop.TargetAccessRegistry
 import com.redbolt.screenshot.drop.RegisteredTargetDetector
 import com.redbolt.screenshot.drop.TargetHighlighterRegistry
+import com.redbolt.screenshot.drop.TargetHighlighter
 import com.redbolt.screenshot.handler.ScreenshotPreferences
 import com.redbolt.screenshot.ui.theme.BoltTheme
 import kotlinx.coroutines.Dispatchers
@@ -199,7 +199,7 @@ private fun ScreenshotThumbnail(
     dragController: NativeImageDragController,
     dropSettings: DropSettings,
     diagnostics: DropDiagnostics,
-    highlighter: AccessibilityTargetHighlighter,
+    highlighter: TargetHighlighter,
     onStatus: (String) -> Unit,
     onChanged: () -> Unit,
 ) {
