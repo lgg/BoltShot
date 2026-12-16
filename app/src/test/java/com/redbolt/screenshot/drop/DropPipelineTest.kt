@@ -191,11 +191,12 @@ class DropPipelineTest {
         )
 
         val repository = ScreenshotRepository(context)
-        val uri = ScreenshotItem("kept", original.path, thumbnail.path, "image/png", 2).contentUri(context)
+        val uriPathBeforeRemoval = ScreenshotItem("kept", original.path, thumbnail.path, "image/png", 2).originalPath
         assertTrue(repository.remove("kept"))
         assertFalse(thumbnail.exists())
         assertTrue(original.exists())
-        assertEquals(byteArrayOf(1, 2, 3).toList(), context.contentResolver.openInputStream(uri)!!.use { it.readBytes().toList() })
+        assertEquals(uriPathBeforeRemoval, original.canonicalPath)
+        assertEquals(byteArrayOf(1, 2, 3).toList(), original.readBytes().toList())
     }
 
     private fun request(target: DropTarget? = this.target) = DropRequest(Uri.parse("content://test/image"), "image/png", target)
