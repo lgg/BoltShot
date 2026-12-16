@@ -22,6 +22,7 @@ import android.content.ClipboardManager
 import android.net.Uri
 import android.os.Build
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /** Observes editable targets only while explicitly enabled by the user. It never reads node text. */
@@ -36,12 +37,7 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
             eventTypes = AccessibilityEvent.TYPE_VIEW_FOCUSED or
                 AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED or
                 AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
-                AccessibilityEvent.TYPE_WINDOWS_CHANGED or
-                AccessibilityEvent.TYPE_VIEW_DRAG_ENTERED or
-                AccessibilityEvent.TYPE_VIEW_DRAG_LOCATION or
-                AccessibilityEvent.TYPE_VIEW_DRAG_EXITED or
-                AccessibilityEvent.TYPE_VIEW_DROP or
-                AccessibilityEvent.TYPE_VIEW_DRAG_ENDED
+                AccessibilityEvent.TYPE_WINDOWS_CHANGED
             feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
             flags = AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
                 AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
@@ -56,10 +52,6 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        if (event.eventType == AccessibilityEvent.TYPE_VIEW_DRAG_EXITED ||
-            event.eventType == AccessibilityEvent.TYPE_VIEW_DRAG_ENDED) {
-            if (::highlighter.isInitialized) highlighter.clear()
-        }
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
             (event.contentChangeTypes and AccessibilityEvent.CONTENT_CHANGE_TYPE_DRAG_CANCELLED) != 0) {
             dragCandidate?.packageName?.let(DropVerificationState::remove)
@@ -76,9 +68,8 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
             return
         }
         candidate = target
-        if (event.eventType == AccessibilityEvent.TYPE_VIEW_DRAG_ENTERED ||
-            event.eventType == AccessibilityEvent.TYPE_VIEW_DRAG_LOCATION ||
-            event.eventType == AccessibilityEvent.TYPE_VIEW_DROP) {
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
+            (event.contentChangeTypes and AccessibilityEvent.CONTENT_CHANGE_TYPE_DRAG_STARTED) != 0) {
             dragCandidate = target
             highlighter.highlight(target)
             target.packageName?.let { packageName ->
@@ -86,9 +77,6 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
                     imageCountForPackage(packageName)?.let { DropVerificationState.setIfAbsent(packageName, it) }
                 }
             }
-        }
-        if (event.eventType == AccessibilityEvent.TYPE_VIEW_DROP || event.eventType == AccessibilityEvent.TYPE_VIEW_DRAG_ENDED) {
-            highlighter.clear()
         }
     }
 

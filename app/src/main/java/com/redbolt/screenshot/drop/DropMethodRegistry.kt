@@ -53,14 +53,16 @@ class KeyboardInsertMethod : DropMethod {
 class AccessibilityResultVerifier : ResultVerifier {
     override fun verify(context: Context, request: DropRequest, methodId: String, startedAtMs: Long): DropResult {
         val target = request.target ?: return DropResult(DropOutcome.UNCERTAIN, "Target was not retained for verification", methodId)
-        val before = DropVerificationState.get(target.packageName)
+        val packageName = target.packageName
+            ?: return DropResult(DropOutcome.UNCERTAIN, "Target package was not retained for verification", methodId)
+        val before = DropVerificationState.get(packageName)
             ?: return DropResult(DropOutcome.UNCERTAIN, "No pre-insertion accessibility snapshot", methodId)
         val deadline = SystemClock.elapsedRealtime() + VERIFY_TIMEOUT_MS
         var after: Int? = null
         while (SystemClock.elapsedRealtime() < deadline) {
-            after = TargetAccessRegistry.active?.currentImageNodeCount(target.packageName)
+            after = TargetAccessRegistry.active?.currentImageNodeCount(packageName)
             if (after != null && after > before) {
-                DropVerificationState.remove(target.packageName)
+                DropVerificationState.remove(packageName)
                 return DropResult(DropOutcome.SUCCESS, "Receiving app exposed a new image node", methodId, SystemClock.elapsedRealtime() - startedAtMs)
             }
             try { Thread.sleep(100) } catch (_: InterruptedException) {
@@ -68,7 +70,7 @@ class AccessibilityResultVerifier : ResultVerifier {
                 return DropResult(DropOutcome.UNCERTAIN, "Verification wait interrupted", methodId)
             }
         }
-        DropVerificationState.remove(target.packageName)
+        DropVerificationState.remove(packageName)
         return DropResult(
             DropOutcome.UNCERTAIN,
             if (after == null) "Receiving UI could not be inspected" else "No new image node was observable; screenshot retained",

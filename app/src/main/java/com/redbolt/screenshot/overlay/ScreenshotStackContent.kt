@@ -54,6 +54,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import com.redbolt.screenshot.drop.DropDiagnostics
+import com.redbolt.screenshot.drop.AccessibilityTargetHighlighter
 import com.redbolt.screenshot.drop.DropPipeline
 import com.redbolt.screenshot.drop.DropPipelineProvider
 import com.redbolt.screenshot.drop.DropRequest
