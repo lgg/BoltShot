@@ -1,0 +1,122 @@
+package com.redbolt.screenshot.drop
+
+import android.content.Context
+import android.net.Uri
+import android.view.View
+
+/** A result is deliberately richer than a Boolean: only SUCCESS may remove a stack item. */
+enum class DropOutcome { SUCCESS, FAILED, UNSUPPORTED, UNCERTAIN, CANCELLED, COPIED }
+
+data class DropResult(
+    val outcome: DropOutcome,
+    val reason: String,
+    val methodId: String,
+    val elapsedMs: Long = 0,
+)
+
+data class DropTarget(
+    val packageName: String?,
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int,
+    val editable: Boolean,
+    val focused: Boolean,
+    val observedAtMs: Long,
+)
+
+data class DropRequest(val image: Uri, val mimeType: String, val target: DropTarget?)
+data class PasteAttempt(val accepted: Boolean, val imageNodeCountBefore: Int, val targetPackage: String, val clipboardLabel: String)
+
+/** Target implementations can be replaced without coupling them to the stack UI. */
+interface TargetDetector {
+    fun targetAt(x: Float, y: Float): DropTarget?
+}
+
+/** Injectable target service; the stack and pipeline depend on this contract, not AccessibilityService. */
+interface TargetAccess : TargetDetector {
+    fun focusedTarget(): DropTarget?
+    fun pasteImage(target: DropTarget, uri: Uri, mimeType: String): PasteAttempt?
+    fun currentImageNodeCount(packageName: String): Int?
+    fun lastDragTarget(): DropTarget?
+    fun clearLastDragTarget()
+}
+
+object TargetAccessRegistry {
+    @Volatile var active: TargetAccess? = null
+}
+
+object RegisteredTargetDetector : TargetDetector {
+    override fun targetAt(x: Float, y: Float): DropTarget? = TargetAccessRegistry.active?.targetAt(x, y)
+}
+
+interface ScreenshotStack {
+    fun items(): List<ScreenshotItem>
+    fun capture(uri: Uri, maxItems: Int): List<ScreenshotItem>
+    fun removeFromStack(id: String, deleteOriginal: Boolean = false): Boolean
+}
+
+interface TargetHighlighter {
+    fun highlight(target: DropTarget?)
+    fun clear()
+}
+
+object TargetHighlighterRegistry {
+    @Volatile var factory: ((Context) -> TargetHighlighter)? = null
+    fun create(context: Context): TargetHighlighter = object : TargetHighlighter {
+        private var delegate: TargetHighlighter? = null
+        override fun highlight(target: DropTarget?) {
+            val active = delegate ?: factory?.invoke(context.applicationContext)?.also { delegate = it } ?: return
+            active.highlight(target)
+        }
+        override fun clear() { delegate?.clear() }
+    }
+}
+
+interface DragController {
+    fun start(source: View, image: Uri, mimeType: String, onFinished: (Boolean) -> Unit): Boolean
+    fun cancel()
+}
+
+interface PointerDragController {
+    fun begin(image: Uri, mimeType: String)
+    fun move(screenX: Float, screenY: Float)
+    fun finish(context: Context, pipeline: DropPipeline, enabledOrder: List<String>): DropResult
+    fun cancel()
+}
+
+interface DropMethod {
+    val id: String
+    val requiresTarget: Boolean get() = true
+    fun execute(context: Context, request: DropRequest): DropResult
+}
+
+interface ResultVerifier {
+    fun verify(context: Context, request: DropRequest, methodId: String, startedAtMs: Long): DropResult
+}
+
+interface AppAdapter {
+    fun supports(packageName: String): Boolean
+}
+
+class AppAdapterRegistry(private val adapters: List<AppAdapter> = emptyList()) {
+    fun adapterFor(packageName: String?): AppAdapter? =
+        packageName?.takeIf(String::isNotBlank)?.let { pkg -> adapters.firstOrNull { it.supports(pkg) } }
+}
+
+class GenericAndroidImageAdapter : AppAdapter {
+    override fun supports(packageName: String): Boolean = packageName.isNotBlank()
+}
+
+class TargetDetectorRegistry(private val strategies: Map<String, TargetDetector>) {
+    fun strategy(id: String): TargetDetector? = strategies[id]
+    fun ids(): Set<String> = strategies.keys
+}
+
+interface PostDropAction {
+    fun run(result: DropResult)
+}
+
+interface DropDiagnostics {
+    fun record(result: DropResult, targetPackage: String?, usedFallback: Boolean)
+}

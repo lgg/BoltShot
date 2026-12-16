@@ -4,8 +4,14 @@ import android.content.Context
 import android.graphics.PixelFormat
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.widget.Toast
+import android.view.Gravity
+import android.graphics.Point
 import android.view.WindowManager
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -16,6 +22,7 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.redbolt.screenshot.handler.ScreenshotActions
+import com.redbolt.screenshot.drop.ScreenshotRepository
 import com.redbolt.screenshot.handler.ScreenshotPreferences
 import com.redbolt.screenshot.handler.ScreenshotPromptLauncher
 import com.redbolt.screenshot.ui.prompt.ScreenshotPromptContent
@@ -24,10 +31,98 @@ import com.redbolt.screenshot.ui.theme.BoltScreenshotTheme
 object ScreenshotOverlay {
     private var composeView: ComposeView? = null
     private var lifecycleOwner: OverlayLifecycleOwner? = null
+    private var stackRefresh: (() -> Unit)? = null
+    private var stackParams: WindowManager.LayoutParams? = null
+    private var stackRepository: ScreenshotRepository? = null
 
     fun isShowing(): Boolean = composeView != null
 
+    fun refreshStack() { stackRefresh?.invoke() }
+
+    fun captureStackOnly(context: Context, uri: Uri, maxItems: Int) {
+        val repository = ScreenshotRepository(context.applicationContext)
+        Thread({ runCatching { repository.add(uri, maxItems) } }, "boltshot-stack-capture").start()
+    }
+
     fun show(context: Context, uri: Uri): Boolean {
+        val preferences = ScreenshotPreferences(context)
+        return if (preferences.floatingStackEnabled && uri != ScreenshotPromptLauncher.testUri) {
+            showStack(context, uri)
+        } else showClassic(context, uri)
+    }
+
+    private fun showStack(context: Context, uri: Uri): Boolean {
+        val appContext = context.applicationContext
+        val preferences = ScreenshotPreferences(appContext)
+        if (composeView != null && stackRefresh != null) {
+            val repository = stackRepository ?: ScreenshotRepository(appContext).also { stackRepository = it }
+            enqueueCapture(appContext, repository, uri, preferences)
+            return true
+        }
+        val repository = ScreenshotRepository(appContext).also { stackRepository = it }
+        val items = repository.all()
+        hide(appContext)
+        val windowManager = appContext.getSystemService(WindowManager::class.java) ?: return false
+        return runCatching {
+            val owner = OverlayLifecycleOwner()
+            lifecycleOwner = owner
+            owner.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+            owner.handleLifecycleEvent(Lifecycle.Event.ON_START)
+            owner.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+
+            val state = mutableStateOf(items)
+            val refreshVersion = mutableIntStateOf(0)
+            val view = ComposeView(appContext).apply {
+                setViewTreeLifecycleOwner(owner)
+                setViewTreeSavedStateRegistryOwner(owner)
+                setContent {
+                    BoltScreenshotTheme(themeId = preferences.themeId) {
+                        ScreenshotStackContent(
+                            context = appContext,
+                            repository = repository,
+                            preferences = preferences,
+                            items = state.value,
+                            refreshVersion = refreshVersion.intValue,
+                            onItemsChanged = { state.value = repository.all() },
+                            onDismiss = { hide(appContext) },
+                        )
+                    }
+                }
+            }
+            stackRefresh = { state.value = repository.all(); refreshVersion.intValue++ }
+            composeView = view
+            val density = appContext.resources.displayMetrics.density
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT,
+            ).apply {
+                gravity = Gravity.TOP or Gravity.END
+                x = preferences.stackPositionX.takeIf { it >= 0 } ?: (8 * density).toInt()
+                y = preferences.stackPositionY.takeIf { it >= 0 } ?: (32 * density).toInt()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
+            stackParams = params
+            windowManager.addView(view, params)
+            view.post {
+                moveStackBy(appContext, 0f, 0f)
+                saveStackPosition(appContext)
+            }
+            enqueueCapture(appContext, repository, uri, preferences)
+            true
+        }.getOrElse {
+            hide(appContext)
+            false
+        }
+    }
+
+    private fun showClassic(context: Context, uri: Uri): Boolean {
         hide(context)
         val windowManager = context.getSystemService(WindowManager::class.java) ?: return false
 
@@ -112,6 +207,54 @@ object ScreenshotOverlay {
         }
         lifecycleOwner?.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         lifecycleOwner = null
+        stackRefresh = null
+        stackParams = null
+        stackRepository = null
+    }
+
+    fun moveStackBy(context: Context, deltaX: Float, deltaY: Float) {
+        val view = composeView ?: return
+        val params = stackParams ?: return
+        val manager = context.getSystemService(WindowManager::class.java) ?: return
+        val display = Point()
+        @Suppress("DEPRECATION")
+        manager.defaultDisplay.getRealSize(display)
+        val maxX = (display.x - view.width).coerceAtLeast(0)
+        val maxY = (display.y - view.height).coerceAtLeast(0)
+        val previousX = params.x
+        val previousY = params.y
+        params.x = (params.x - deltaX.toInt()).coerceIn(0, maxX)
+        params.y = (params.y + deltaY.toInt()).coerceIn(0, maxY)
+        if (previousX == params.x && previousY == params.y) return
+        runCatching { manager.updateViewLayout(view, params) }
+    }
+
+    fun saveStackPosition(context: Context) {
+        val params = stackParams ?: return
+        val preferences = ScreenshotPreferences(context)
+        preferences.stackPositionX = params.x
+        preferences.stackPositionY = params.y
+    }
+
+    private fun enqueueCapture(
+        context: Context,
+        repository: ScreenshotRepository,
+        uri: Uri,
+        preferences: ScreenshotPreferences,
+    ) {
+        Thread({
+            runCatching { repository.add(uri, preferences.stackItemLimit) }
+                .onSuccess {
+                    Handler(Looper.getMainLooper()).post {
+                        if (stackRepository === repository) stackRefresh?.invoke()
+                    }
+                }
+                .onFailure {
+                    Handler(Looper.getMainLooper()).post {
+                        Toast.makeText(context, com.redbolt.screenshot.R.string.stack_capture_error, Toast.LENGTH_SHORT).show()
+                    }
+                }
+        }, "boltshot-stack-capture").start()
     }
 }
 

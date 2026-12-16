@@ -1,0 +1,225 @@
+package com.redbolt.screenshot.drop
+
+import android.content.Context
+import android.net.Uri
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class DropPipelineTest {
+    private lateinit var context: Context
+    private lateinit var target: DropTarget
+
+    @Before fun setUp() {
+        context = org.robolectric.RuntimeEnvironment.getApplication()
+        java.io.File(context.filesDir, "screenshot-stack").deleteRecursively()
+        target = DropTarget("test.receiver", 0, 0, 100, 100, editable = true, focused = true, observedAtMs = 1)
+    }
+
+    @Test fun definiteFailureFallsBackOnceAndStopsAtSuccess() {
+        val first = FakeMethod("native", DropOutcome.FAILED)
+        val second = FakeMethod("smart", DropOutcome.SUCCESS)
+        val verify = FakeVerifier(DropOutcome.SUCCESS)
+        val diagnostics = RecordingDiagnostics()
+        val result = DropPipeline(mapOf(first.id to first, second.id to second), verify, diagnostics)
+            .execute(context, request(), listOf("native", "smart"))
+
+        assertEquals(DropOutcome.SUCCESS, result.outcome)
+        assertEquals(1, first.calls)
+        assertEquals(1, second.calls)
+        assertEquals(1, verify.calls)
+        assertEquals(2, diagnostics.results.size)
+        assertTrue(diagnostics.results.first().third)
+    }
+
+    @Test fun uncertainResultStopsAndNeverDuplicatesInsertion() {
+        val first = FakeMethod("native", DropOutcome.UNCERTAIN)
+        val second = FakeMethod("smart", DropOutcome.SUCCESS)
+        val result = DropPipeline(mapOf(first.id to first, second.id to second), FakeVerifier(DropOutcome.SUCCESS), RecordingDiagnostics())
+            .execute(context, request(), listOf("native", "smart"))
+
+        assertEquals(DropOutcome.UNCERTAIN, result.outcome)
+        assertEquals(1, first.calls)
+        assertEquals(0, second.calls)
+    }
+
+    @Test fun noEnabledMethodsHasNoSideEffects() {
+        val method = FakeMethod("native", DropOutcome.SUCCESS)
+        val result = DropPipeline(mapOf(method.id to method), FakeVerifier(DropOutcome.SUCCESS), RecordingDiagnostics())
+            .execute(context, request(), emptyList())
+
+        assertEquals(DropOutcome.UNSUPPORTED, result.outcome)
+        assertEquals(0, method.calls)
+    }
+
+    @Test fun everyMethodEnableCombinationRunsOnlyEnabledMethodsInOrder() {
+        val ids = DropMethodIds.DEFAULT_ORDER
+        for (mask in 0 until (1 shl ids.size)) {
+            val enabled = ids.filterIndexed { index, _ -> mask and (1 shl index) != 0 }
+            val called = mutableListOf<String>()
+            val methods = ids.associateWith { id ->
+                object : DropMethod {
+                    override val id = id
+                    override val requiresTarget = id != DropMethodIds.CLIPBOARD
+                    override fun execute(context: Context, request: DropRequest): DropResult {
+                        called += id
+                        val outcome = if (id == DropMethodIds.CLIPBOARD) DropOutcome.COPIED else DropOutcome.UNSUPPORTED
+                        return DropResult(outcome, "test", id)
+                    }
+                }
+            }
+            val result = DropPipeline(methods, FakeVerifier(DropOutcome.SUCCESS), RecordingDiagnostics())
+                .execute(context, request(), enabled)
+            assertEquals(enabled.takeWhile { it != DropMethodIds.CLIPBOARD } +
+                if (DropMethodIds.CLIPBOARD in enabled) listOf(DropMethodIds.CLIPBOARD) else emptyList(), called)
+            assertEquals(if (DropMethodIds.CLIPBOARD in enabled) DropOutcome.COPIED else DropOutcome.UNSUPPORTED, result.outcome)
+        }
+    }
+
+    @Test fun targetDependentMethodDoesNotRunWithoutVerifiedTarget() {
+        val method = FakeMethod("smart", DropOutcome.SUCCESS)
+        val result = DropPipeline(mapOf(method.id to method), FakeVerifier(DropOutcome.SUCCESS), RecordingDiagnostics())
+            .execute(context, request(target = null), listOf("smart"))
+
+        assertEquals(DropOutcome.UNSUPPORTED, result.outcome)
+        assertEquals(0, method.calls)
+    }
+
+    @Test fun clipboardCopiedIsTerminalAndNotAttachmentSuccess() {
+        val clipboard = FakeMethod("clipboard", DropOutcome.COPIED)
+        val fallback = FakeMethod("smart", DropOutcome.SUCCESS)
+        val result = DropPipeline(mapOf(clipboard.id to clipboard, fallback.id to fallback), FakeVerifier(DropOutcome.SUCCESS), RecordingDiagnostics())
+            .execute(context, request(), listOf("clipboard", "smart"))
+
+        assertEquals(DropOutcome.COPIED, result.outcome)
+        assertEquals(0, fallback.calls)
+    }
+
+    @Test fun cancellationAndUncertaintyNeverTriggerAnotherInsertion() {
+        for (outcome in listOf(DropOutcome.CANCELLED, DropOutcome.UNCERTAIN)) {
+            val first = FakeMethod("native", outcome)
+            val second = FakeMethod("smart", DropOutcome.SUCCESS)
+            val result = DropPipeline(mapOf(first.id to first, second.id to second), FakeVerifier(DropOutcome.SUCCESS), RecordingDiagnostics())
+                .execute(context, request(), listOf("native", "smart"))
+            assertEquals(outcome, result.outcome)
+            assertEquals(0, second.calls)
+        }
+    }
+
+    @Test fun verifierUncertaintyStopsPipelineWithoutRetry() {
+        val first = FakeMethod("native", DropOutcome.SUCCESS)
+        val second = FakeMethod("smart", DropOutcome.SUCCESS)
+        val result = DropPipeline(mapOf(first.id to first, second.id to second), FakeVerifier(DropOutcome.UNCERTAIN), RecordingDiagnostics())
+            .execute(context, request(), listOf("native", "smart"))
+        assertEquals(DropOutcome.UNCERTAIN, result.outcome)
+        assertEquals(1, first.calls)
+        assertEquals(0, second.calls)
+    }
+
+    @Test fun methodExceptionIsUncertainAndCannotTriggerFallback() {
+        val throwing = object : DropMethod {
+            override val id = "native"
+            override fun execute(context: Context, request: DropRequest): DropResult = error("after dispatch")
+        }
+        val second = FakeMethod("smart", DropOutcome.SUCCESS)
+        val result = DropPipeline(mapOf(throwing.id to throwing, second.id to second), FakeVerifier(DropOutcome.SUCCESS), RecordingDiagnostics())
+            .execute(context, request(), listOf("native", "smart"))
+        assertEquals(DropOutcome.UNCERTAIN, result.outcome)
+        assertEquals(0, second.calls)
+    }
+
+    @Test fun settingsPersistIndependentSwitchesAndOrder() {
+        val settings = DropSettings(context)
+        settings.reset()
+        assertEquals(listOf("native", "smart"), settings.enabledOrder())
+        settings.setEnabled("native", false)
+        settings.setEnabled("clipboard", true)
+        settings.setOrder(listOf("smart", "clipboard", "native", "ime"))
+        assertEquals(listOf("smart", "clipboard"), settings.enabledOrder())
+        assertEquals(listOf("smart", "clipboard", "native", "ime"), settings.methods().map { it.id })
+        settings.reset()
+        assertTrue(settings.methods().first { it.id == "native" }.enabled)
+        assertTrue(settings.methods().first { it.id == "smart" }.enabled)
+    }
+
+    @Test fun stackLimitDefaultsToTenAndSupportsOneHundredWithoutUiChanges() {
+        val items = (0 until 105).map { index ->
+            ScreenshotItem("$index", "/original/$index.png", "/thumb/$index.jpg", "image/png", index.toLong())
+        }
+        assertEquals(10, ScreenshotStackLimit.apply(items, 10).size)
+        assertEquals("95", ScreenshotStackLimit.apply(items, 10).first().id)
+        assertEquals(100, ScreenshotStackLimit.apply(items, 100).size)
+        assertEquals("5", ScreenshotStackLimit.apply(items, 100).first().id)
+    }
+
+    @Test fun repositoryPersistsItemsAndOmitsMissingOriginals() {
+        val root = java.io.File(context.filesDir, "screenshot-stack")
+        val originals = java.io.File(root, "originals").apply { mkdirs() }
+        val thumbnails = java.io.File(root, "thumbnails").apply { mkdirs() }
+        val original = java.io.File(originals, "kept.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val thumbnail = java.io.File(thumbnails, "kept.jpg").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+        val missing = ScreenshotItem("missing", "/no/such/original.png", "/no/such/thumb.jpg", "image/png", 1)
+        root.resolve("items.json").writeText(
+            org.json.JSONArray().put(org.json.JSONObject().put("id", "kept").put("original", original.path)
+                .put("thumbnail", thumbnail.path).put("mime", "image/png").put("createdAt", 2))
+                .put(org.json.JSONObject().put("id", missing.id).put("original", missing.originalPath)
+                    .put("thumbnail", missing.thumbnailPath).put("mime", missing.mimeType).put("createdAt", missing.createdAt))
+                .toString(),
+        )
+
+        val restored = ScreenshotRepository(context).all()
+        assertEquals(listOf("kept"), restored.map(ScreenshotItem::id))
+        assertEquals(original.path, restored.single().originalPath)
+    }
+
+    @Test fun manualThumbnailRemovalRetainsOriginalByDefault() {
+        val root = java.io.File(context.filesDir, "screenshot-stack")
+        val originals = java.io.File(root, "originals").apply { mkdirs() }
+        val thumbnails = java.io.File(root, "thumbnails").apply { mkdirs() }
+        val original = java.io.File(originals, "kept.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val thumbnail = java.io.File(thumbnails, "kept.jpg").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+        root.resolve("items.json").writeText(
+            org.json.JSONArray().put(org.json.JSONObject().put("id", "kept").put("original", original.path)
+                .put("thumbnail", thumbnail.path).put("mime", "image/png").put("createdAt", 2)).toString(),
+        )
+
+        val repository = ScreenshotRepository(context)
+        val uri = ScreenshotItem("kept", original.path, thumbnail.path, "image/png", 2).contentUri(context)
+        assertTrue(repository.remove("kept"))
+        assertFalse(thumbnail.exists())
+        assertTrue(original.exists())
+        assertEquals(byteArrayOf(1, 2, 3).toList(), context.contentResolver.openInputStream(uri)!!.use { it.readBytes().toList() })
+    }
+
+    private fun request(target: DropTarget? = this.target) = DropRequest(Uri.parse("content://test/image"), "image/png", target)
+
+    private class FakeMethod(override val id: String, private val outcome: DropOutcome) : DropMethod {
+        var calls = 0
+        override fun execute(context: Context, request: DropRequest): DropResult {
+            calls++
+            return DropResult(outcome, "test", id)
+        }
+    }
+
+    private class FakeVerifier(private val outcome: DropOutcome) : ResultVerifier {
+        var calls = 0
+        override fun verify(context: Context, request: DropRequest, methodId: String, startedAtMs: Long): DropResult {
+            calls++
+            return DropResult(outcome, "test verifier", methodId)
+        }
+    }
+
+    private class RecordingDiagnostics : DropDiagnostics {
+        val results = mutableListOf<Triple<DropResult, String?, Boolean>>()
+        override fun record(result: DropResult, targetPackage: String?, usedFallback: Boolean) {
+            results += Triple(result, targetPackage, usedFallback)
+        }
+    }
+}

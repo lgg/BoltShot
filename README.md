@@ -32,9 +32,11 @@ Dismiss (tap outside, if enabled) closes the prompt only.
 
 ## Install
 
-1. Download the latest **`BoltShot-*.apk`** from [Releases](https://github.com/Red-Bolt-Design/BoltShot/releases).
+1. Download the latest **`BoltShot.apk`** from [Releases](https://github.com/lgg/BoltShot/releases/latest) or use the [direct APK download](https://github.com/lgg/BoltShot/releases/latest/download/BoltShot.apk).
 2. Install the APK (enable “Install unknown apps” for your browser/files app if prompted).
 3. Open **BoltShot** and grant the permissions below.
+
+This fork uses the stable package ID `com.lgg.boltshot`, so it installs alongside the upstream `com.redbolt.screenshot` app. BoltShot updates will keep the same package and permanent Android signing identity.
 
 ### Requirements
 
@@ -54,6 +56,8 @@ Open BoltShot and turn on what you need:
 | **Floating prompt** *(recommended)* | Display over other apps — works with Dynamic Island / system UI |
 | **Instant delete** *(optional)* | “All files” access lets delete actions skip Android’s delete confirmation |
 | **Dismiss system preview** *(optional)* | Uses accessibility to auto-hide Android’s corner screenshot preview |
+| **Screenshot stack** *(default)* | Keeps recent screenshots in a small, expandable floating stack |
+| **Smart Drop target detection** *(optional)* | Uses Android Accessibility only to inspect focus, bounds, password/sensitive flags, and visible image-node counts. It never reads text or sends messages. |
 
 **Notifications** may be requested so the monitor can run in the background and as a fallback if the overlay cannot show.
 
@@ -72,6 +76,11 @@ In settings you can adjust:
 - **Tap outside to dismiss**
 - **Detection delay** — increase if the prompt appears before the screenshot finishes saving
 - **Test prompt** — preview placement without taking a screenshot
+- **Screenshot stack** — compact floating bubble, persisted position, lazy disk thumbnails and a 1–100 item limit (default 10)
+- **Stack controls** — independently enable the counter, delete button and swipe-up removal; originals are retained unless auto-delete is explicitly enabled
+- **Drop pipeline** — reorder and enable Native Drag, Smart Drop, the unavailable experimental IME method, and manual Clipboard Only. Ambiguous results stop without retrying to avoid duplicate images.
+
+Native drag reports verified attachment only when a new visible image-like accessibility node appears. Android does not distinguish every rejected drag from a cancellation, so those cases are reported as uncertain and the screenshot stays in the stack. Smart Drop requires the optional accessibility service and can only report success when its bounded UI check observes a new image node. Clipboard Only always reports “copied,” never “attached.” ChatGPT and Telegram behavior has not been verified on physical devices; see [Smart Screenshot Drop notes](docs/smart-screenshot-drop.md).
 
 Typography: **Doto Rounded SemiBold** for headlines and the floating prompt; **Roboto Mono** for settings body text.
 
@@ -135,7 +144,7 @@ Both fonts are downloaded automatically at build time:
 | `VIBRATE` | Haptic on prompt |
 | `RECEIVE_BOOT_COMPLETED` | Restart monitor after reboot |
 | `USE_FULL_SCREEN_INTENT` | Prompt fallback when overlay is unavailable |
-| Accessibility service | Optional — dismisses the system screenshot corner preview when enabled in settings |
+| Accessibility service | Optional — dismisses the system preview or detects a focused image target for Smart Drop when separately enabled |
 
 ---
 

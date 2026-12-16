@@ -17,10 +17,22 @@
     <application
         android:name=".ScreenshotApplication"
         android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.BoltScreenshot">
+
+        <provider
+            android:name=".drop.ScreenshotFileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/screenshot_file_paths" />
+        </provider>
 
         <activity
             android:name=".MainActivity"
@@ -74,6 +86,19 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/system_preview_dismiss_accessibility" />
+        </service>
+
+        <service
+            android:name=".accessibility.DropAccessibilityService"
+            android:exported="true"
+            android:label="@string/smart_drop_accessibility_title"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/smart_drop_accessibility" />
         </service>
     </application>
 </manifest>
