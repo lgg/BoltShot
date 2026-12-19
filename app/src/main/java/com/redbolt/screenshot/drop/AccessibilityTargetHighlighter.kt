@@ -1,6 +1,8 @@
 package com.redbolt.screenshot.drop
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
@@ -13,6 +15,7 @@ import android.animation.ValueAnimator
 
 /** Non-intercepting neutral outline for a potential target; it is never green before verification. */
 class AccessibilityTargetHighlighter(context: Context) : TargetHighlighter {
+    private val main = Handler(Looper.getMainLooper())
     private val app = context.applicationContext
     private val windows = app.getSystemService(WindowManager::class.java)
     private var view: OutlineView? = null
@@ -20,6 +23,10 @@ class AccessibilityTargetHighlighter(context: Context) : TargetHighlighter {
     private var previousTarget: DropTarget? = null
 
     override fun highlight(target: DropTarget?) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { highlight(target) }
+            return
+        }
         if (target == null || windows == null || target.right <= target.left || target.bottom <= target.top) {
             clear(); return
         }
@@ -53,6 +60,10 @@ class AccessibilityTargetHighlighter(context: Context) : TargetHighlighter {
     }
 
     override fun clear() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { clear() }
+            return
+        }
         animator?.cancel(); animator = null
         val old = view
         view = null
