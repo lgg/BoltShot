@@ -119,7 +119,7 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
             if (root.packageName?.toString() != target.packageName) return@onServiceThread null
             val fresh = findMatchingEditable(root, target, 0, newScanBudget()) ?: return@onServiceThread null
             try {
-                if (!fresh.isFocused || fresh.isPassword || !fresh.isEditable || !fresh.isEnabled) return@onServiceThread null
+                if (!fresh.isFocused || fresh.isPassword || isSensitive(fresh) || !fresh.isEditable || !fresh.isEnabled) return@onServiceThread null
                 val selectionStart = fresh.textSelectionStart
                 val selectionEnd = fresh.textSelectionEnd
                 if (selectionStart >= 0 && selectionEnd >= 0 && selectionStart != selectionEnd) return@onServiceThread null
@@ -129,7 +129,7 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
                 clipboard.setPrimaryClip(ClipData.newUri(contentResolver, label, uri))
                 val accepted = fresh.performAction(AccessibilityNodeInfo.ACTION_PASTE)
                 PasteAttempt(accepted, before, target.packageName.orEmpty(), label)
-            } finally { fresh.recycle() }
+            } finally { if (fresh !== root) fresh.recycle() }
         } finally { root.recycle() }
     }
 
@@ -146,7 +146,10 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
     private fun rootForPackage(packageName: String?): AccessibilityNodeInfo? {
         if (packageName == null) return null
         for (window in windows.orEmpty()) {
-            val root = try { window.root } finally { window.recycle() } ?: continue
+            // Never paste into a matching package in a background or unfocused window.
+            val root = try {
+                if (window.type == AccessibilityWindowInfo.TYPE_APPLICATION && (window.isActive || window.isFocused)) window.root else null
+            } finally { window.recycle() } ?: continue
             if (root.packageName?.toString() == packageName) return root
             root.recycle()
         }
@@ -203,7 +206,9 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
         candidate = null
         val budget = newScanBudget()
         windows.orEmpty().forEach { window ->
-            val root = try { window.root } finally { window.recycle() } ?: return@forEach
+            val root = try {
+                if (window.type == AccessibilityWindowInfo.TYPE_APPLICATION && (window.isActive || window.isFocused)) window.root else null
+            } finally { window.recycle() } ?: return@forEach
             try {
                 candidate = findFocusedEditableTarget(root, 0, budget)
                 if (candidate != null) return

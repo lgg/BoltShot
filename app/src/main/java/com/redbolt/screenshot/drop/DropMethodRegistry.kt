@@ -63,10 +63,11 @@ class AccessibilityResultVerifier : ResultVerifier {
             after = TargetAccessRegistry.active?.currentImageNodeCount(packageName)
             if (after != null && after > before) {
                 DropVerificationState.remove(packageName)
-                return DropResult(DropOutcome.SUCCESS, "Receiving app exposed a new image node", methodId, SystemClock.elapsedRealtime() - startedAtMs)
+                return DropResult(DropOutcome.UNCERTAIN, "Receiving app exposed a new image node, but the attachment identity is unverified; screenshot retained", methodId, SystemClock.elapsedRealtime() - startedAtMs)
             }
             try { Thread.sleep(100) } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
+                DropVerificationState.remove(packageName)
                 return DropResult(DropOutcome.UNCERTAIN, "Verification wait interrupted", methodId)
             }
         }

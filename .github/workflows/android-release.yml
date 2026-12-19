@@ -1,6 +1,7 @@
 name: Android stable release
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
     paths:
@@ -26,7 +27,7 @@ concurrency:
 
 jobs:
   publish:
-    if: github.repository == 'lgg/BoltShot'
+    if: github.repository == 'lgg/BoltShot' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: android-signing-cloud
@@ -38,6 +39,13 @@ jobs:
       ANDROID_SIGNING_CERT_SHA256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: Require authorized release signing configuration
+        env:
+          ANDROID_SIGNING_BUNDLE: ${{ secrets.ANDROID_SIGNING_BUNDLE }}
+        run: |
+          set -euo pipefail
+          [[ -n "$ANDROID_SIGNING_BUNDLE" ]] || { echo 'Missing ANDROID_SIGNING_BUNDLE in android-signing-cloud.' >&2; exit 1; }
+          [[ "$ANDROID_SIGNING_CERT_SHA256" =~ ^[[:xdigit:]]{64}$ ]] || { echo 'Missing or invalid pinned ANDROID_SIGNING_CERT_SHA256.' >&2; exit 1; }
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
@@ -69,8 +77,14 @@ jobs:
           [[ "$version_code" =~ ^[1-9][0-9]*$ ]]
           git fetch --no-tags origin "$head_sha"
           test "$(git rev-parse "$head_sha^{tree}")" = "$(git rev-parse "$MERGE_SHA^{tree}")" || { echo 'Merged tree differs from the CI-tested PR tree; refusing publication.' >&2; exit 1; }
-          run_id=$(gh api "repos/$REPOSITORY/actions/workflows/android-ci.yml/runs?head_sha=$head_sha&event=pull_request&per_page=100" --jq "[.workflow_runs[] | select(.head_sha == \"$head_sha\" and .event == \"pull_request\" and .conclusion == \"success\")] | sort_by(.updated_at) | last | .id // empty")
-          [[ -n "$run_id" ]] || { echo 'No successful GitHub-hosted CI run for the merged source commit.' >&2; exit 1; }
+          # Prefer the exact successful PR CI artifact. A manual CI run on main
+          # is permitted only for this identical, already merged commit.
+          run_id=
+          for candidate in $(gh api "repos/$REPOSITORY/actions/workflows/android-ci.yml/runs?head_sha=$head_sha&event=pull_request&status=success&per_page=100" --jq '.workflow_runs[].id') $(gh api "repos/$REPOSITORY/actions/workflows/android-ci.yml/runs?head_sha=$MERGE_SHA&event=workflow_dispatch&status=success&per_page=100" --jq '.workflow_runs[] | select(.head_branch == "main") | .id'); do
+            available=$(gh api "repos/$REPOSITORY/actions/runs/$candidate/artifacts" --jq '[.artifacts[] | select(.name == "boltsource-release-unsigned" and .expired == false and .size_in_bytes > 0)] | length')
+            if [[ "$available" == 1 ]]; then run_id="$candidate"; break; fi
+          done
+          [[ -n "$run_id" ]] || { echo 'No retained validated APK. Run Android CI manually on main, then dispatch Android stable release on main. Do not retry expired artifacts.' >&2; exit 1; }
           echo "pr_number=$pr_number" >> "$GITHUB_OUTPUT"
           echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
           echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
@@ -88,16 +102,19 @@ jobs:
         env:
           ANDROID_SIGNING_BUNDLE: ${{ secrets.ANDROID_SIGNING_BUNDLE }}
           EXPECTED_PACKAGE: com.lgg.boltshot
-          EXPECTED_VERSION: 1.6.0
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.tag }}
           EXPECTED_VERSION_CODE: ${{ steps.candidate.outputs.version_code }}
           RUNNER_TEMP: ${{ runner.temp }}
         run: |
           set -euo pipefail
+          umask 077
+          EXPECTED_VERSION="${EXPECTED_VERSION#v}"
           if [[ -z "$ANDROID_SIGNING_BUNDLE" ]]; then echo 'Missing ANDROID_SIGNING_BUNDLE in the android-signing-cloud environment.' >&2; exit 1; fi
           if [[ ! "$ANDROID_SIGNING_CERT_SHA256" =~ ^[[:xdigit:]]{64}$ ]]; then echo 'Missing or invalid pinned ANDROID_SIGNING_CERT_SHA256 environment variable.' >&2; exit 1; fi
           key="$RUNNER_TEMP/boltshot-release.p12"
           cert="$RUNNER_TEMP/boltshot-release-cert.der"
-          python3 - "$key" "$GITHUB_ENV" <<'PY'
+          password_file="$RUNNER_TEMP/boltshot-release-password"
+          python3 - "$key" "$password_file" <<'PY'
           import base64, json, os, re, sys
           data=json.loads(os.environ['ANDROID_SIGNING_BUNDLE'])
           password=data.get('password','')
@@ -106,10 +123,15 @@ jobs:
               raise SystemExit('Invalid ANDROID_SIGNING_BUNDLE schema.')
           raw=base64.b64decode(encoded, validate=True)
           with open(sys.argv[1], 'wb') as f: f.write(raw)
-          with open(sys.argv[2], 'a') as f: f.write('ANDROID_RELEASE_KEYSTORE_PASSWORD='+password+'\n')
+          with open(sys.argv[2], 'w') as f: f.write(password+'\n')
           print('::add-mask::'+password)
           print('::add-mask::'+encoded)
           PY
+          # GITHUB_ENV only affects later steps; keytool and apksigner run in
+          # this same step, so load the password into this shell directly.
+          IFS= read -r ANDROID_RELEASE_KEYSTORE_PASSWORD < "$password_file"
+          export ANDROID_RELEASE_KEYSTORE_PASSWORD
+          rm -f "$password_file"
           chmod 600 "$key"
           keytool -exportcert -storetype PKCS12 -keystore "$key" -alias release -storepass:env ANDROID_RELEASE_KEYSTORE_PASSWORD -file "$cert" >/dev/null
           actual_fingerprint=$(sha256sum "$cert" | cut -d' ' -f1)
@@ -139,8 +161,8 @@ jobs:
           - Stable package: \`com.lgg.boltshot\`, version $TAG. This fork installs separately from the upstream \`com.redbolt.screenshot\` app.
           - Signed with the permanent Android release identity shared with YouTube Transcript Mobile.
           - CI-tested release APK, with no rebuild between validation and publication.
-          - Native rejected/cancelled drops can remain uncertain; BoltShot keeps the screenshot and never blindly retries.
-          - ChatGPT Android, Telegram Android and Android 15/HyperOS were not device-tested. Please treat app-specific insertion as pending owner acceptance.
+          - Native rejected/cancelled drops can remain uncertain; generic accessibility image-node changes are not proof of an attachment. BoltShot keeps the screenshot and never blindly retries.
+          - ChatGPT Android, Telegram Android and Android 15/HyperOS were not device-tested. Automatic verified attachment, the native-to-smart fallback and real-device upgrade tests remain unverified. Clipboard Only is manual, not equivalent to verified attachment.
 
           Implementation and CI: #$PR_NUMBER. Device acceptance remains tracked in https://github.com/lgg/BoltShot/issues/1.
           EOF
@@ -153,9 +175,11 @@ jobs:
           cmp BoltShot.apk downloaded.apk
           cmp BoltShot.apk zip-contained.apk
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify downloaded.apk
-          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging downloaded.apk | grep -F "package: name='com.lgg.boltshot' versionCode='${{ steps.candidate.outputs.version_code }}' versionName='1.6.0'"
-          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,isLatest,tagName,assets --jq 'if .isDraft == false and .isPrerelease == false and .isLatest == true and .tagName == env.TAG and ([.assets[].name] | index("BoltShot.apk") != null) and ([.assets[].name] | index("BoltShot.zip") != null) then "Stable release assets verified" else error("Release verification failed") end'
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging downloaded.apk | grep -F "package: name='com.lgg.boltshot' versionCode='${{ steps.candidate.outputs.version_code }}' versionName='${TAG#v}'"
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" | jq -e --arg tag "$TAG" '.draft == false and .prerelease == false and .tag_name == $tag and ([.assets[] | select(.state == "uploaded" and .size > 0) | .name] | sort) == ["BoltShot.apk","BoltShot.zip"]'
+          remote_tag=$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}" | cut -f1)
+          grep -Fx "$GITHUB_SHA" <<< "$remote_tag"
       - name: Remove temporary signing material
         if: always()
         run: |
-          rm -f "$RUNNER_TEMP/boltshot-release.p12" "$RUNNER_TEMP/boltshot-release-cert.der" "$RUNNER_TEMP/boltshot-aligned.apk" "$RUNNER_TEMP/signature.txt"
+          rm -f "$RUNNER_TEMP/boltshot-release.p12" "$RUNNER_TEMP/boltshot-release-password" "$RUNNER_TEMP/boltshot-release-cert.der" "$RUNNER_TEMP/boltshot-aligned.apk" "$RUNNER_TEMP/signature.txt"

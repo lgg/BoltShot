@@ -135,6 +135,29 @@ class DropPipelineTest {
         assertEquals(0, second.calls)
     }
 
+    @Test fun aGenericImageNodeIncreaseIsNotVerifiedAttachment() {
+        val packageName = target.packageName!!
+        val previous = TargetAccessRegistry.active
+        val access = object : TargetAccess {
+            override fun targetAt(x: Float, y: Float) = this@DropPipelineTest.target
+            override fun focusedTarget() = this@DropPipelineTest.target
+            override fun pasteImage(target: DropTarget, uri: Uri, mimeType: String): PasteAttempt? = null
+            override fun currentImageNodeCount(packageName: String): Int? = 2
+            override fun lastDragTarget() = this@DropPipelineTest.target
+            override fun clearLastDragTarget() = Unit
+        }
+        try {
+            TargetAccessRegistry.active = access
+            DropVerificationState.set(packageName, 1)
+            val result = AccessibilityResultVerifier().verify(context, request(), DropMethodIds.SMART, android.os.SystemClock.elapsedRealtime())
+            assertEquals(DropOutcome.UNCERTAIN, result.outcome)
+            assertEquals(null, DropVerificationState.get(packageName))
+        } finally {
+            TargetAccessRegistry.active = previous
+            DropVerificationState.remove(packageName)
+        }
+    }
+
     @Test fun settingsPersistIndependentSwitchesAndOrder() {
         val settings = DropSettings(context)
         settings.reset()

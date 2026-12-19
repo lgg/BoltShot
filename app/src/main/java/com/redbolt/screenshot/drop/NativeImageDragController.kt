@@ -26,8 +26,9 @@ class NativeImageDragController : DragController {
         source.setOnDragListener { _, event ->
             when (event.action) {
                 DragEvent.ACTION_DRAG_STARTED,
-                DragEvent.ACTION_DRAG_LOCATION,
-                DragEvent.ACTION_DROP -> true
+                DragEvent.ACTION_DRAG_LOCATION -> true
+                // A drop back onto BoltShot is not a receiving-app attachment.
+                DragEvent.ACTION_DROP -> false
                 DragEvent.ACTION_DRAG_ENDED -> {
                     val callback = finish
                     source.setOnDragListener(null)
@@ -41,7 +42,7 @@ class NativeImageDragController : DragController {
         }
         val flags = View.DRAG_FLAG_GLOBAL or View.DRAG_FLAG_GLOBAL_URI_READ
         view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-        val started = view.startDragAndDrop(clip, null, null, flags)
+        val started = runCatching { view.startDragAndDrop(clip, View.DragShadowBuilder(view), null, flags) }.getOrDefault(false)
         if (!started) cancel()
         return started
     }
