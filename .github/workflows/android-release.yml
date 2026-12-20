@@ -37,6 +37,9 @@ jobs:
       pull-requests: read
     env:
       ANDROID_SIGNING_CERT_SHA256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
+      # Public certificate pin for the dedicated BoltShot key, established before its first release.
+      # Never change this for ordinary releases: Android updates require the same signer.
+      BOLTSHOT_RELEASE_CERT_SHA256: '79c01cbe0bf8eb7488ce4937211b26d26b066ca048c332b7e8925670190b9b01'
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Require authorized release signing configuration
@@ -46,6 +49,7 @@ jobs:
           set -euo pipefail
           [[ -n "$ANDROID_SIGNING_BUNDLE" ]] || { echo 'Missing ANDROID_SIGNING_BUNDLE in android-signing-cloud.' >&2; exit 1; }
           [[ "$ANDROID_SIGNING_CERT_SHA256" =~ ^[[:xdigit:]]{64}$ ]] || { echo 'Missing or invalid pinned ANDROID_SIGNING_CERT_SHA256.' >&2; exit 1; }
+          [[ "${ANDROID_SIGNING_CERT_SHA256,,}" == "$BOLTSHOT_RELEASE_CERT_SHA256" ]] || { echo 'Environment fingerprint differs from the permanent BoltShot release certificate.' >&2; exit 1; }
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
@@ -135,7 +139,7 @@ jobs:
           chmod 600 "$key"
           keytool -exportcert -storetype PKCS12 -keystore "$key" -alias release -storepass:env ANDROID_RELEASE_KEYSTORE_PASSWORD -file "$cert" >/dev/null
           actual_fingerprint=$(sha256sum "$cert" | cut -d' ' -f1)
-          [[ "${actual_fingerprint,,}" == "${ANDROID_SIGNING_CERT_SHA256,,}" ]] || { echo 'Signing certificate does not match the pinned YouTube Transcript Mobile identity.' >&2; exit 1; }
+          [[ "${actual_fingerprint,,}" == "${ANDROID_SIGNING_CERT_SHA256,,}" ]] || { echo 'Signing certificate does not match the permanent pinned BoltShot release identity.' >&2; exit 1; }
           unsigned=incoming/BoltShot-unsigned.apk
           [[ -s "$unsigned" ]]
           badging=$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$unsigned")
@@ -159,7 +163,7 @@ jobs:
           BoltShot $TAG adds the on-device floating screenshot stack and configurable Smart Drop workflow.
 
           - Stable package: \`com.lgg.boltshot\`, version $TAG. This fork installs separately from the upstream \`com.redbolt.screenshot\` app.
-          - Signed with the permanent Android release identity shared with YouTube Transcript Mobile.
+          - Signed with BoltShot's dedicated permanent Android release identity. Future stable releases must match its pinned certificate.
           - CI-tested release APK, with no rebuild between validation and publication.
           - Native rejected/cancelled drops can remain uncertain; generic accessibility image-node changes are not proof of an attachment. BoltShot keeps the screenshot and never blindly retries.
           - ChatGPT Android, Telegram Android and Android 15/HyperOS were not device-tested. Automatic verified attachment, the native-to-smart fallback and real-device upgrade tests remain unverified. Clipboard Only is manual, not equivalent to verified attachment.
