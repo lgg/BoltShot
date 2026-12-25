@@ -23,6 +23,8 @@ data class DropTarget(
     val editable: Boolean,
     val focused: Boolean,
     val observedAtMs: Long,
+    val windowId: Int = -1,
+    val viewId: String? = null,
 )
 
 data class DropRequest(val image: Uri, val mimeType: String, val target: DropTarget?)
@@ -40,6 +42,7 @@ interface TargetAccess : TargetDetector {
     fun currentImageNodeCount(packageName: String): Int?
     fun lastDragTarget(): DropTarget?
     fun clearLastDragTarget()
+    fun beginNativeDrag() { clearLastDragTarget() }
 }
 
 object TargetAccessRegistry {
@@ -65,8 +68,15 @@ object TargetHighlighterRegistry {
     @Volatile var factory: ((Context) -> TargetHighlighter)? = null
     fun create(context: Context): TargetHighlighter = object : TargetHighlighter {
         private var delegate: TargetHighlighter? = null
+        private var previousFactory: ((Context) -> TargetHighlighter)? = null
         override fun highlight(target: DropTarget?) {
-            val active = delegate ?: factory?.invoke(context.applicationContext)?.also { delegate = it } ?: return
+            val current = factory
+            if (previousFactory !== current) {
+                delegate?.clear()
+                delegate = null
+                previousFactory = current
+            }
+            val active = delegate ?: current?.invoke(context)?.also { delegate = it } ?: return
             active.highlight(target)
         }
         override fun clear() { delegate?.clear() }
@@ -74,14 +84,14 @@ object TargetHighlighterRegistry {
 }
 
 interface DragController {
-    fun start(source: View, image: Uri, mimeType: String, onFinished: (Boolean) -> Unit): Boolean
+    fun start(source: View, image: Uri, mimeType: String, preview: android.graphics.Bitmap?, onFinished: (Boolean) -> Unit): Boolean
     fun cancel()
 }
 
 interface PointerDragController {
     fun begin(image: Uri, mimeType: String)
     fun move(screenX: Float, screenY: Float)
-    fun finish(context: Context, pipeline: DropPipeline, enabledOrder: List<String>): DropResult
+    fun takeRequest(): DropRequest?
     fun cancel()
 }
 

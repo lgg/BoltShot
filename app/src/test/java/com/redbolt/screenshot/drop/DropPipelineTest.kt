@@ -222,6 +222,96 @@ class DropPipelineTest {
         assertEquals(byteArrayOf(1, 2, 3).toList(), original.readBytes().toList())
     }
 
+    @Test fun diagnosticsFailureCannotChangeInsertionOutcomeOrCauseRetry() {
+        val first = FakeMethod("smart", DropOutcome.SUCCESS)
+        val second = FakeMethod("clipboard", DropOutcome.COPIED)
+        val broken = object : DropDiagnostics {
+            override fun record(result: DropResult, targetPackage: String?, usedFallback: Boolean) { error("Disk full") }
+        }
+        val result = DropPipeline(mapOf(first.id to first, second.id to second), FakeVerifier(DropOutcome.SUCCESS), broken)
+            .execute(context, request(), listOf(first.id, second.id))
+        assertEquals(DropOutcome.SUCCESS, result.outcome)
+        assertEquals(0, second.calls)
+    }
+
+    @Test fun customDragRechecksTargetAtReleaseAndCancelsOffTarget() {
+        var current: DropTarget? = target
+        var highlighted: DropTarget? = null
+        val detector = object : TargetDetector {
+            override fun targetAt(x: Float, y: Float) = current
+        }
+        val highlighter = object : TargetHighlighter {
+            override fun highlight(target: DropTarget?) { highlighted = target }
+            override fun clear() { highlighted = null }
+        }
+        val controller = CustomTrackingDragController(detector, highlighter)
+        controller.begin(request().image, "image/png")
+        controller.move(40f, 60f)
+        assertEquals(target, highlighted)
+        current = null
+        assertEquals(null, controller.takeRequest())
+        assertEquals(null, highlighted)
+        current = target
+        controller.begin(request().image, "image/png")
+        controller.move(10f, 20f)
+        assertEquals(target, controller.takeRequest()?.target)
+        assertEquals(null, controller.takeRequest())
+    }
+
+    @Test fun uncertainPasteDispatchDoesNotFallBack() {
+        val old = TargetAccessRegistry.active
+        val access = object : TargetAccess {
+            override fun targetAt(x: Float, y: Float) = this@DropPipelineTest.target
+            override fun focusedTarget() = this@DropPipelineTest.target
+            override fun pasteImage(target: DropTarget, uri: Uri, mimeType: String) = PasteAttempt(false, 0, "test.receiver", "test")
+            override fun currentImageNodeCount(packageName: String): Int? = null
+            override fun lastDragTarget(): DropTarget? = null
+            override fun clearLastDragTarget() = Unit
+        }
+        try {
+            TargetAccessRegistry.active = access
+            val smart = SmartPasteMethod()
+            val fallback = FakeMethod("clipboard", DropOutcome.COPIED)
+            val result = DropPipeline(mapOf(smart.id to smart, fallback.id to fallback), FakeVerifier(DropOutcome.SUCCESS), RecordingDiagnostics())
+                .execute(context, request(), listOf(smart.id, fallback.id))
+            assertEquals(DropOutcome.UNCERTAIN, result.outcome)
+            assertEquals(0, fallback.calls)
+        } finally { TargetAccessRegistry.active = old }
+    }
+
+    @Test fun corruptedManifestIsNotTreatedAsEmptyAndOverwritten() {
+        val index = java.io.File(context.filesDir, "screenshot-stack/items.json")
+        index.parentFile?.mkdirs()
+        index.writeText("broken index")
+        val repository = ScreenshotRepository(context)
+        assertTrue(runCatching { repository.trimToLimit(10) }.isFailure)
+        assertEquals("broken index", index.readText())
+    }
+
+    @Test fun missingThumbnailDoesNotRemoveOriginalFromStack() {
+        val root = java.io.File(context.filesDir, "screenshot-stack")
+        val original = java.io.File(root, "originals/kept.png").apply { parentFile?.mkdirs(); writeBytes(byteArrayOf(1, 2, 3)) }
+        val thumbnail = java.io.File(root, "thumbnails/kept.jpg")
+        root.resolve("items.json").writeText(org.json.JSONArray().put(org.json.JSONObject()
+            .put("id", "kept").put("original", original.path).put("thumbnail", thumbnail.path)
+            .put("mime", "image/png").put("createdAt", 2)).toString())
+        assertEquals("kept", ScreenshotRepository(context).all().single().id)
+        assertTrue(original.exists())
+    }
+
+    @Test fun unavailableImeCannotBeEnabled() {
+        val settings = DropSettings(context)
+        settings.reset()
+        settings.setEnabled(DropMethodIds.IME, true)
+        assertFalse(DropMethodIds.IME in settings.enabledOrder())
+    }
+
+    @Test fun screenshotClassifierUsesNameOrScreenshotDirectoryNotArbitraryPhotos() {
+        assertTrue(com.redbolt.screenshot.handler.ScreenshotActions.isScreenshot("Screenshot_2026.png", "Pictures/"))
+        assertTrue(com.redbolt.screenshot.handler.ScreenshotActions.isScreenshot("photo.png", "DCIM/Screenshots/"))
+        assertFalse(com.redbolt.screenshot.handler.ScreenshotActions.isScreenshot("IMG_1234.jpg", "DCIM/Camera/"))
+    }
+
     private fun request(target: DropTarget? = this.target) = DropRequest(Uri.parse("content://test/image"), "image/png", target)
 
     private class FakeMethod(override val id: String, private val outcome: DropOutcome) : DropMethod {

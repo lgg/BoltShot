@@ -5,8 +5,6 @@ import android.content.IntentSender
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -21,8 +19,6 @@ import com.redbolt.screenshot.ui.prompt.ScreenshotPromptContent
 import com.redbolt.screenshot.ui.theme.BoltScreenshotTheme
 
 class ScreenshotPromptActivity : ComponentActivity() {
-    private val mainHandler = Handler(Looper.getMainLooper())
-
     private val deleteLauncher = registerForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
@@ -43,33 +39,12 @@ class ScreenshotPromptActivity : ComponentActivity() {
     private val shareLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) {
-        shareChooserActive = false
-        val uri = pendingUri ?: return@registerForActivityResult
-        shareChooserReturned = true
-        if (shareTargetChosen) {
-            onShareInitiated(uri)
-            return@registerForActivityResult
-        }
-        scheduleChooserDismissCheck()
+        // Returning from chooser (including cancellation) is not evidence of a completed share.
+        if (shareOnlyMode) finish()
     }
 
     private var pendingUri: Uri? = null
     private var shareOnlyMode = false
-    private var deleteAfterShare = true
-    private var shareTargetChosen = false
-    private var shareHandled = false
-    private var shareChooserReturned = false
-    private var shareChooserActive = false
-    private var chooserDismissCheck: Runnable? = null
-
-    override fun onStop() {
-        super.onStop()
-        if (!shareHandled && pendingUri != null &&
-            (shareChooserReturned || shareChooserActive)
-        ) {
-            onShareInitiated(pendingUri!!)
-        }
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -93,9 +68,6 @@ class ScreenshotPromptActivity : ComponentActivity() {
 
         val deleteOnly = intent.getBooleanExtra(EXTRA_DELETE_ONLY, false)
         shareOnlyMode = intent.hasExtra(EXTRA_SHARE_FLOW)
-        if (shareOnlyMode) {
-            deleteAfterShare = intent.getBooleanExtra(EXTRA_SHARE_FLOW, true)
-        }
         val deleteSender = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent.getParcelableExtra(EXTRA_DELETE_INTENT, IntentSender::class.java)
         } else {
@@ -103,11 +75,11 @@ class ScreenshotPromptActivity : ComponentActivity() {
             intent.getParcelableExtra(EXTRA_DELETE_INTENT)
         }
         if (deleteOnly && deleteSender != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            deleteLauncher.launch(IntentSenderRequest.Builder(deleteSender).build())
+            if (savedInstanceState == null) deleteLauncher.launch(IntentSenderRequest.Builder(deleteSender).build())
             return
         }
         if (shareOnlyMode) {
-            launchShareChooser(uri, deleteAfterShare)
+            if (savedInstanceState == null) launchShareChooser(uri, intent.getBooleanExtra(EXTRA_SHARE_FLOW, true))
             return
         }
 
@@ -136,15 +108,10 @@ class ScreenshotPromptActivity : ComponentActivity() {
                     onShareAndSave = {
                         launchShareChooser(uri, deleteAfterShare = false)
                     },
-                    onDismiss = { finish() },
+                    onDismiss = { ScreenshotActions.dismissScreenshot(this, uri); finish() },
                 )
             }
         }
-    }
-
-    override fun onDestroy() {
-        chooserDismissCheck?.let(mainHandler::removeCallbacks)
-        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -154,41 +121,15 @@ class ScreenshotPromptActivity : ComponentActivity() {
     }
 
     private fun launchShareChooser(uri: Uri, deleteAfterShare: Boolean) {
-        this.deleteAfterShare = deleteAfterShare
-        shareTargetChosen = false
-        shareChooserReturned = false
-        shareHandled = false
-        shareChooserActive = true
-        shareLauncher.launch(
-            ScreenshotActions.buildShareChooserIntent(this, uri) {
-                shareTargetChosen = true
-                onShareInitiated(uri)
-            },
-        )
-    }
-
-    private fun onShareInitiated(uri: Uri) {
-        if (shareHandled) return
-        shareHandled = true
-        chooserDismissCheck?.let(mainHandler::removeCallbacks)
-        ScreenshotActions.onShareCompleted(applicationContext, uri, deleteAfterShare)
-        finish()
-    }
-
-    private fun scheduleChooserDismissCheck() {
-        chooserDismissCheck?.let(mainHandler::removeCallbacks)
-        chooserDismissCheck = Runnable {
-            if (!shareHandled && shareOnlyMode) {
-                ScreenshotActions.cancelScheduledShareDelete()
-                ScreenshotPreferences(this).pendingShareDeleteUri = null
-                finish()
-            }
+        val chooser = runCatching { ScreenshotActions.buildShareChooserIntent(this, uri, deleteAfterShare) }.getOrElse {
+            Toast.makeText(this, "Could not prepare image; original kept", Toast.LENGTH_SHORT).show()
+            if (shareOnlyMode) finish()
+            return
         }
-        mainHandler.postDelayed(chooserDismissCheck!!, CHOOSER_DISMISS_CHECK_MS)
+        shareLauncher.launch(chooser)
     }
 
     companion object {
-        private const val CHOOSER_DISMISS_CHECK_MS = 1_000L
 
         const val EXTRA_URI = "extra_uri"
         const val EXTRA_DELETE_ONLY = "extra_delete_only"

@@ -1,6 +1,5 @@
 package com.redbolt.screenshot.drop
 
-import android.content.Context
 import android.net.Uri
 
 /** Custom tracked gesture used only when explicitly selected. It never claims to be Android native drag. */
@@ -11,6 +10,7 @@ class CustomTrackingDragController(
     private var image: Uri? = null
     private var mimeType: String = "image/png"
     private var target: DropTarget? = null
+    private var lastPoint: Pair<Float, Float>? = null
 
     override fun begin(image: Uri, mimeType: String) {
         cancel()
@@ -19,20 +19,25 @@ class CustomTrackingDragController(
     }
 
     override fun move(screenX: Float, screenY: Float) {
+        if (image == null) return
+        lastPoint = screenX to screenY
         target = detector.targetAt(screenX, screenY)
         highlighter.highlight(target)
     }
 
-    override fun finish(context: Context, pipeline: DropPipeline, enabledOrder: List<String>): DropResult {
-        val uri = image ?: return DropResult(DropOutcome.CANCELLED, "No active custom drag", "custom")
-        val request = DropRequest(uri, mimeType, target)
-        return try { pipeline.execute(context, request, enabledOrder) }
-        finally { cancel() }
+    // Snapshot on the UI thread, not after dispatching a background task.
+    override fun takeRequest(): DropRequest? {
+        val uri = image ?: return null
+        val fresh = lastPoint?.let { detector.targetAt(it.first, it.second) }
+        val request = fresh?.let { DropRequest(uri, mimeType, it) }
+        cancel()
+        return request
     }
 
     override fun cancel() {
         highlighter.clear()
         image = null
         target = null
+        lastPoint = null
     }
 }

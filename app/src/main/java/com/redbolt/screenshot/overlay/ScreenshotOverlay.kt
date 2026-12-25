@@ -34,6 +34,7 @@ object ScreenshotOverlay {
     private var stackRefresh: (() -> Unit)? = null
     private var stackParams: WindowManager.LayoutParams? = null
     private var stackRepository: ScreenshotRepository? = null
+    private val captureExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     fun isShowing(): Boolean = composeView != null
 
@@ -41,7 +42,10 @@ object ScreenshotOverlay {
 
     fun captureStackOnly(context: Context, uri: Uri, maxItems: Int) {
         val repository = ScreenshotRepository(context.applicationContext)
-        Thread({ runCatching { repository.add(uri, maxItems) } }, "boltshot-stack-capture").start()
+        captureExecutor.execute {
+            runCatching { repository.add(uri, maxItems) }.onSuccess { ScreenshotPreferences(context).markSaved(uri.toString()) }
+                .onFailure { Handler(Looper.getMainLooper()).post { Toast.makeText(context, com.redbolt.screenshot.R.string.stack_capture_error, Toast.LENGTH_SHORT).show() } }
+        }
     }
 
     fun show(context: Context, uri: Uri): Boolean {
@@ -59,9 +63,10 @@ object ScreenshotOverlay {
             enqueueCapture(appContext, repository, uri, preferences)
             return true
         }
-        val repository = ScreenshotRepository(appContext).also { stackRepository = it }
-        val items = repository.all()
+        val repository = ScreenshotRepository(appContext)
+        val items = runCatching { repository.all() }.getOrElse { emptyList() }
         hide(appContext)
+        stackRepository = repository
         val windowManager = appContext.getSystemService(WindowManager::class.java) ?: return false
         return runCatching {
             val owner = OverlayLifecycleOwner()
@@ -83,13 +88,13 @@ object ScreenshotOverlay {
                             preferences = preferences,
                             items = state.value,
                             refreshVersion = refreshVersion.intValue,
-                            onItemsChanged = { state.value = repository.all() },
+                            onItemsChanged = { runCatching { repository.all() }.onSuccess { state.value = it } },
                             onDismiss = { hide(appContext) },
                         )
                     }
                 }
             }
-            stackRefresh = { state.value = repository.all(); refreshVersion.intValue++ }
+            stackRefresh = { runCatching { repository.all() }.onSuccess { state.value = it }; refreshVersion.intValue++ }
             composeView = view
             val density = appContext.resources.displayMetrics.density
             val params = WindowManager.LayoutParams(
@@ -169,7 +174,7 @@ object ScreenshotOverlay {
                                 }
                                 hide(context)
                             },
-                            onDismiss = { hide(context) },
+                            onDismiss = { if (uri != ScreenshotPromptLauncher.testUri) ScreenshotActions.dismissScreenshot(context, uri); hide(context) },
                         )
                     }
                 }
@@ -242,9 +247,10 @@ object ScreenshotOverlay {
         uri: Uri,
         preferences: ScreenshotPreferences,
     ) {
-        Thread({
+        captureExecutor.execute {
             runCatching { repository.add(uri, preferences.stackItemLimit) }
                 .onSuccess {
+                    preferences.markSaved(uri.toString())
                     Handler(Looper.getMainLooper()).post {
                         if (stackRepository === repository) stackRefresh?.invoke()
                     }
@@ -254,7 +260,7 @@ object ScreenshotOverlay {
                         Toast.makeText(context, com.redbolt.screenshot.R.string.stack_capture_error, Toast.LENGTH_SHORT).show()
                     }
                 }
-        }, "boltshot-stack-capture").start()
+        }
     }
 }
 

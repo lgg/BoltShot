@@ -1,17 +1,12 @@
 package com.redbolt.screenshot.handler
 
 import android.content.ClipData
-import android.content.ComponentName
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.os.Bundle
 import android.os.Environment
-import android.os.Handler
-import android.os.Looper
-import android.os.ResultReceiver
 import android.provider.MediaStore
 import android.provider.Settings
 import android.widget.Toast
@@ -21,11 +16,10 @@ import com.redbolt.screenshot.ScreenshotPromptActivity
 object ScreenshotActions {
     fun copyToClipboard(context: Context, uri: Uri): Boolean {
         val resolver = context.contentResolver
-        val clip = ClipData.newUri(resolver, "Screenshot", uri)
+        val clip = runCatching { ClipData.newUri(resolver, "Screenshot", uri) }.getOrElse { return false }
         val clipboard = ContextCompat.getSystemService(context, android.content.ClipboardManager::class.java)
             ?: return false
-        clipboard.setPrimaryClip(clip)
-        return true
+        return runCatching { clipboard.setPrimaryClip(clip); true }.getOrDefault(false)
     }
 
     fun copyAndSave(context: Context, uri: Uri) {
@@ -61,43 +55,37 @@ object ScreenshotActions {
     fun onShareCompleted(context: Context, uri: Uri, deleteAfterShare: Boolean) {
         acknowledgeScreenshot(context, uri)
         if (deleteAfterShare) {
-            scheduleShareDelete(context, uri)
+            // A chooser selection is not evidence that a share succeeded; require explicit deletion confirmation.
+            ScreenshotNotifier.showShareDeleteConfirmation(context, uri)
             return
         }
-        Toast.makeText(context, "Shared and saved", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "Share target selected; original kept", Toast.LENGTH_SHORT).show()
     }
 
     fun buildShareChooserIntent(
         context: Context,
         uri: Uri,
-        onTargetChosen: (() -> Unit)? = null,
+        deleteAfterShare: Boolean,
     ): Intent {
+        // Give the receiver an independent private copy so deleting the MediaStore original cannot invalidate it.
+        val retained = com.redbolt.screenshot.drop.ScreenshotRepository(context).retainForTransfer(uri)
         val share = Intent(Intent.ACTION_SEND).apply {
-            type = "image/*"
-            putExtra(Intent.EXTRA_STREAM, uri)
+            type = context.contentResolver.getType(retained) ?: "image/*"
+            putExtra(Intent.EXTRA_STREAM, retained)
+            clipData = ClipData.newUri(context.contentResolver, "Screenshot", retained)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        val chooser = Intent.createChooser(share, null)
-        if (onTargetChosen != null) {
-            val receiver = object : ResultReceiver(Handler(Looper.getMainLooper())) {
-                override fun onReceiveResult(resultCode: Int, resultData: Bundle?) {
-                    if (resultData?.chosenComponent() != null) {
-                        onTargetChosen()
-                    }
-                }
-            }
-            chooser.putExtra(Intent.EXTRA_RESULT_RECEIVER, receiver)
+        val callback = Intent(context, com.redbolt.screenshot.receiver.ScreenshotActionReceiver::class.java).apply {
+            action = com.redbolt.screenshot.receiver.ScreenshotActionReceiver.ACTION_SHARE_SELECTED
+            data = uri
+            putExtra(com.redbolt.screenshot.receiver.ScreenshotActionReceiver.EXTRA_URI, uri.toString())
+            putExtra("delete_after_share", deleteAfterShare)
         }
-        return chooser
-    }
-
-    private fun Bundle.chosenComponent(): ComponentName? {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            getParcelable(Intent.EXTRA_CHOSEN_COMPONENT, ComponentName::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            getParcelable(Intent.EXTRA_CHOSEN_COMPONENT)
-        }
+        // The system fills in the chosen component; the explicit private receiver cannot be called externally.
+        val pending = android.app.PendingIntent.getBroadcast(context, (uri.toString() + deleteAfterShare).hashCode(), callback,
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_ONE_SHOT or
+                (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) android.app.PendingIntent.FLAG_MUTABLE else 0))
+        return Intent.createChooser(share, null, pending.intentSender)
     }
 
     fun acknowledgeScreenshot(context: Context, uri: Uri) {
@@ -111,7 +99,10 @@ object ScreenshotActions {
         successMessage: String = "Screenshot deleted",
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val pending = MediaStore.createDeleteRequest(context.contentResolver, listOf(uri))
+            val pending = runCatching { MediaStore.createDeleteRequest(context.contentResolver, listOf(uri)) }.getOrElse {
+                Toast.makeText(context, "Could not request deletion; original kept", Toast.LENGTH_SHORT).show()
+                return
+            }
             val intent = Intent(context, ScreenshotPromptActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK
                 putExtra(ScreenshotPromptActivity.EXTRA_URI, uri.toString())
@@ -130,51 +121,21 @@ object ScreenshotActions {
         ).show()
     }
 
-    fun scheduleShareDelete(context: Context, uri: Uri) {
-        val appContext = context.applicationContext
-        acknowledgeScreenshot(appContext, uri)
-        ScreenshotPreferences(appContext).pendingShareDeleteUri = uri.toString()
-        cancelScheduledShareDelete()
-        val runnable = Runnable {
-            pendingShareDeleteRunnable = null
-            executeShareDelete(appContext, uri)
-        }
-        pendingShareDeleteRunnable = runnable
-        shareDeleteHandler.postDelayed(runnable, SHARE_DELETE_DELAY_MS)
-    }
-
-    fun cancelScheduledShareDelete() {
-        pendingShareDeleteRunnable?.let(shareDeleteHandler::removeCallbacks)
-        pendingShareDeleteRunnable = null
-    }
-
-    fun executeShareDelete(context: Context, uri: Uri) {
-        ScreenshotPreferences(context).pendingShareDeleteUri = null
-        if (deleteScreenshotSilently(context, uri)) {
-            Toast.makeText(context, "Shared and deleted", Toast.LENGTH_SHORT).show()
-            return
-        }
-        launchDeleteConfirmation(
-            context,
-            uri,
-            cancelMessage = "Delete cancelled — screenshot was shared",
-            successMessage = "Shared and deleted",
-        )
-    }
-
     fun completePendingShareDelete(context: Context): Boolean {
         val prefs = ScreenshotPreferences(context)
-        val uriString = prefs.pendingShareDeleteUri ?: return false
-        cancelScheduledShareDelete()
-        executeShareDelete(context, Uri.parse(uriString))
+        if (prefs.pendingShareDeleteUri == null) return false
+        // Discard legacy scheduled operations on upgrade, never delete after unrelated launch.
+        prefs.pendingShareDeleteUri = null
         return true
     }
 
     fun copyAndDelete(context: Context, uri: Uri) {
-        if (!copyToClipboard(context, uri)) {
-            Toast.makeText(context, "Could not copy screenshot", Toast.LENGTH_SHORT).show()
+        val retained = runCatching { com.redbolt.screenshot.drop.ScreenshotRepository(context).retainForTransfer(uri) }.getOrNull()
+        if (retained == null || !copyToClipboard(context, retained)) {
+            Toast.makeText(context, "Could not safely copy screenshot; original kept", Toast.LENGTH_SHORT).show()
             return
         }
+        markHandled(context, uri)
         if (deleteScreenshotSilently(context, uri)) {
             Toast.makeText(context, "Copied and deleted", Toast.LENGTH_SHORT).show()
             return
@@ -266,7 +227,5 @@ object ScreenshotActions {
         return null to null
     }
 
-    private val shareDeleteHandler = Handler(Looper.getMainLooper())
-    private var pendingShareDeleteRunnable: Runnable? = null
-    private const val SHARE_DELETE_DELAY_MS = 1_500L
+
 }

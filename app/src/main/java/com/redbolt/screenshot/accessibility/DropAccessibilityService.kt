@@ -28,6 +28,8 @@ import java.util.concurrent.TimeUnit
 class DropAccessibilityService : AccessibilityService(), TargetAccess {
     @Volatile private var candidate: DropTarget? = null
     @Volatile private var dragCandidate: DropTarget? = null
+    private var nativeDragActive = false
+    private val main = Handler(Looper.getMainLooper())
     private var lastFocusScanAt = 0L
     private lateinit var highlighter: AccessibilityTargetHighlighter
 
@@ -44,8 +46,8 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
         }
         current = this
         TargetAccessRegistry.active = this
-        TargetHighlighterRegistry.factory = ::AccessibilityTargetHighlighter
         highlighter = AccessibilityTargetHighlighter(this)
+        TargetHighlighterRegistry.factory = { highlighter }
         refreshFocusedCandidate()
     }
 
@@ -55,53 +57,66 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
             (event.contentChangeTypes and AccessibilityEvent.CONTENT_CHANGE_TYPE_DRAG_CANCELLED) != 0) {
             dragCandidate?.packageName?.let(DropVerificationState::remove)
             dragCandidate = null
+            nativeDragActive = false
             if (::highlighter.isInitialized) highlighter.clear()
         }
-        val source = event.source
-        val target = source?.let { node ->
-            try { findEditableTarget(node, 0, event.packageName?.toString(), newScanBudget()) } finally { node.recycle() }
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            candidate = null
+            val target = dragCandidate
+            if (target != null && rootForPackage(target.packageName, target.windowId)?.let { it.recycle(); true } != true) {
+                dragCandidate = null
+                highlighter.clear()
+            }
         }
-        if (target == null) {
-            if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
-                event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) refreshFocusedCandidate()
-            return
-        }
-        candidate = target
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
+        // Only observe native drag evidence during our own gesture.
+        if (nativeDragActive && event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
             (event.contentChangeTypes and AccessibilityEvent.CONTENT_CHANGE_TYPE_DRAG_STARTED) != 0) {
-            dragCandidate = target
-            highlighter.highlight(target)
-            target.packageName?.let { packageName ->
-                if (DropVerificationState.get(packageName) == null) {
-                    imageCountForPackage(packageName)?.let { DropVerificationState.setIfAbsent(packageName, it) }
+            val source = event.source
+            val target = source?.let { node ->
+                try { findEditableTarget(node, 0, event.packageName?.toString(), newScanBudget()) }
+                finally { node.recycle() }
+            }
+            if (target != null && target.packageName != packageName &&
+                rootForPackage(target.packageName, target.windowId)?.let { it.recycle(); true } == true) {
+                dragCandidate = target
+                highlighter.highlight(target)
+                target.packageName?.let { pkg ->
+                    imageCountForPackage(pkg)?.let { DropVerificationState.setIfAbsent(pkg, it) }
                 }
             }
         }
+        // Refresh on demand rather than traversing a full tree on every content change.
+        candidate = null
     }
 
-    override fun onInterrupt() { candidate = null }
+    override fun onInterrupt() {
+        candidate = null
+        clearLastDragTarget()
+    }
 
     override fun onDestroy() {
-        if (current === this) current = null
-        if (TargetAccessRegistry.active === this) TargetAccessRegistry.active = null
-        TargetHighlighterRegistry.factory = null
-        if (::highlighter.isInitialized) highlighter.clear()
+        if (current === this) {
+            current = null
+            TargetAccessRegistry.active = null
+            TargetHighlighterRegistry.factory = null
+        }
+        clearLastDragTarget()
+        DropVerificationState.clearAll()
         candidate = null
         super.onDestroy()
     }
 
     override fun targetAt(x: Float, y: Float): DropTarget? {
         val now = SystemClock.uptimeMillis()
-        if (now - lastFocusScanAt >= FOCUS_SCAN_INTERVAL_MS) refreshFocusedCandidate()
+        if (candidate == null || now - lastFocusScanAt >= FOCUS_SCAN_INTERVAL_MS) refreshFocusedCandidate()
         val target = candidate ?: return null
         if (now - target.observedAtMs > TARGET_MAX_AGE_MS) return null
-        return target.takeIf { x >= it.left && x <= it.right && y >= it.top && y <= it.bottom }
+        return target.takeIf { it.editable && it.focused && x >= it.left && x < it.right && y >= it.top && y < it.bottom }
     }
 
-    override fun focusedTarget(): DropTarget? {
-        val target = candidate ?: return null
-        if (SystemClock.uptimeMillis() - target.observedAtMs > TARGET_MAX_AGE_MS) return null
-        return target.takeIf { it.editable && it.focused }
+    override fun focusedTarget(): DropTarget? = onServiceThread {
+        refreshFocusedCandidate()
+        candidate?.takeIf { it.editable && it.focused }
     }
 
     override fun lastDragTarget(): DropTarget? {
@@ -110,11 +125,20 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
         return target
     }
 
-    override fun clearLastDragTarget() { dragCandidate = null }
+    override fun clearLastDragTarget() {
+        dragCandidate = null
+        nativeDragActive = false
+        if (::highlighter.isInitialized) highlighter.clear()
+    }
+
+    override fun beginNativeDrag() {
+        clearLastDragTarget()
+        nativeDragActive = true
+    }
 
     override fun pasteImage(target: DropTarget, uri: Uri, mimeType: String): PasteAttempt? = onServiceThread {
         if (!mimeType.startsWith("image/")) return@onServiceThread null
-        val root = rootForPackage(target.packageName) ?: return@onServiceThread null
+        val root = rootForPackage(target.packageName, target.windowId) ?: return@onServiceThread null
         try {
             if (root.packageName?.toString() != target.packageName) return@onServiceThread null
             val fresh = findMatchingEditable(root, target, 0, newScanBudget()) ?: return@onServiceThread null
@@ -122,10 +146,12 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
                 if (!fresh.isFocused || fresh.isPassword || isSensitive(fresh) || !fresh.isEditable || !fresh.isEnabled) return@onServiceThread null
                 val selectionStart = fresh.textSelectionStart
                 val selectionEnd = fresh.textSelectionEnd
-                if (selectionStart >= 0 && selectionEnd >= 0 && selectionStart != selectionEnd) return@onServiceThread null
+                if (selectionStart < 0 || selectionEnd < 0 || selectionStart != selectionEnd) return@onServiceThread null
+                if (fresh.actionList.none { it.id == AccessibilityNodeInfo.ACTION_PASTE }) return@onServiceThread null
                 val before = countImageNodes(root, 0, newScanBudget())
                 val clipboard = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager ?: return@onServiceThread null
                 val label = "BoltShot-${java.util.UUID.randomUUID()}"
+                com.redbolt.screenshot.drop.ScreenshotRepository(this).protectUri(uri)
                 clipboard.setPrimaryClip(ClipData.newUri(contentResolver, label, uri))
                 val accepted = fresh.performAction(AccessibilityNodeInfo.ACTION_PASTE)
                 PasteAttempt(accepted, before, target.packageName.orEmpty(), label)
@@ -143,24 +169,26 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
         finally { root.recycle() }
     }
 
-    private fun rootForPackage(packageName: String?): AccessibilityNodeInfo? {
-        if (packageName == null) return null
-        for (window in windows.orEmpty()) {
-            // Never paste into a matching package in a background or unfocused window.
-            val root = try {
-                if (window.type == AccessibilityWindowInfo.TYPE_APPLICATION && (window.isActive || window.isFocused)) window.root else null
-            } finally { window.recycle() } ?: continue
-            if (root.packageName?.toString() == packageName) return root
-            root.recycle()
-        }
-        return null
+    private fun rootForPackage(packageName: String?, windowId: Int = -1): AccessibilityNodeInfo? {
+        if (packageName == null || packageName == this.packageName) return null
+        val openWindows = windows.orEmpty()
+        try {
+            for (window in openWindows) {
+                if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION || !(window.isActive || window.isFocused) ||
+                    (windowId != -1 && window.id != windowId)) continue
+                val root = window.root ?: continue
+                if (root.packageName?.toString() == packageName) return root
+                root.recycle()
+            }
+            return null
+        } finally { openWindows.forEach { it.recycle() } }
     }
 
     private fun findMatchingEditable(node: AccessibilityNodeInfo, target: DropTarget, depth: Int, budget: IntArray): AccessibilityNodeInfo? {
         if (depth > MAX_TREE_DEPTH || budget[0]-- <= 0 || !node.isVisibleToUser || isSensitive(node)) return null
         val bounds = Rect().also { node.getBoundsInScreen(it) }
         val sameBounds = bounds.left == target.left && bounds.top == target.top && bounds.right == target.right && bounds.bottom == target.bottom
-        if (sameBounds && node.isEditable && node.isFocused && !node.isPassword && node.isEnabled) return node
+        if (sameBounds && (target.viewId == null || target.viewId == node.viewIdResourceName) && node.isEditable && node.isFocused && !node.isPassword && node.isEnabled) return node
         for (index in 0 until node.childCount.coerceAtMost(MAX_CHILDREN)) {
             val child = node.getChild(index) ?: continue
             var found: AccessibilityNodeInfo? = null
@@ -186,7 +214,7 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
         var failure: Throwable? = null
         val latch = CountDownLatch(1)
         val state = AtomicInteger(0) // pending, running, or cancelled before execution
-        Handler(Looper.getMainLooper()).post {
+        main.post {
             if (!state.compareAndSet(0, 1)) {
                 latch.countDown()
                 return@post
@@ -195,7 +223,7 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
         }
         if (!latch.await(1, TimeUnit.SECONDS)) {
             if (state.compareAndSet(0, 2)) return null
-            latch.await()
+            if (!latch.await(2, TimeUnit.SECONDS)) throw IllegalStateException("Accessibility action still running; outcome uncertain")
         }
         failure?.let { throw it }
         return result
@@ -205,20 +233,23 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
         lastFocusScanAt = SystemClock.uptimeMillis()
         candidate = null
         val budget = newScanBudget()
-        windows.orEmpty().forEach { window ->
-            val root = try {
-                if (window.type == AccessibilityWindowInfo.TYPE_APPLICATION && (window.isActive || window.isFocused)) window.root else null
-            } finally { window.recycle() } ?: return@forEach
-            try {
-                candidate = findFocusedEditableTarget(root, 0, budget)
-                if (candidate != null) return
-            } finally { root.recycle() }
-        }
+        val openWindows = windows.orEmpty()
+        try {
+            for (window in openWindows) {
+                if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION || !(window.isActive || window.isFocused)) continue
+                val root = window.root ?: continue
+                try {
+                    if (root.packageName?.toString() == packageName) continue
+                    candidate = findFocusedEditableTarget(root, 0, budget)
+                    if (candidate != null) return
+                } finally { root.recycle() }
+            }
+        } finally { openWindows.forEach { it.recycle() } }
     }
 
     private fun findFocusedEditableTarget(node: AccessibilityNodeInfo, depth: Int, budget: IntArray): DropTarget? {
         if (depth > MAX_TREE_DEPTH || budget[0]-- <= 0 || !node.isVisibleToUser || isSensitive(node) || node.isPassword) return null
-        if (node.isEditable && node.isEnabled && (node.isFocused || node.isAccessibilityFocused)) {
+        if (node.isEditable && node.isEnabled && node.isFocused) {
             return node.toDropTarget(node.packageName?.toString())
         }
         for (index in 0 until node.childCount.coerceAtMost(MAX_CHILDREN)) {
@@ -231,7 +262,7 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
 
     private fun findEditableTarget(node: AccessibilityNodeInfo, depth: Int, packageHint: String?, budget: IntArray): DropTarget? {
         if (depth > MAX_TREE_DEPTH || budget[0]-- <= 0 || !node.isVisibleToUser || isSensitive(node)) return null
-        if ((node.isEditable || node.isFocusable) && !node.isPassword && node.isEnabled) {
+        if (node.isEditable && !node.isPassword && node.isEnabled) {
             return node.toDropTarget(packageHint)
         }
         for (index in 0 until node.childCount.coerceAtMost(MAX_CHILDREN)) {
@@ -248,7 +279,9 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
             packageName = packageName?.toString() ?: packageNameHint,
             left = bounds.left, top = bounds.top, right = bounds.right, bottom = bounds.bottom,
             editable = isEditable && !isPassword,
-            focused = isFocused || isAccessibilityFocused,
+            focused = isFocused,
+            windowId = windowId,
+            viewId = viewIdResourceName,
             observedAtMs = SystemClock.uptimeMillis(),
         )
     }

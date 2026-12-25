@@ -12,6 +12,9 @@ class ScreenshotFileProvider : FileProvider() {
             "jpg", "jpeg" -> "image/jpeg"
             "png" -> "image/png"
             "webp" -> "image/webp"
+            "avif" -> "image/avif"
+            "gif" -> "image/gif"
+            "bmp" -> "image/bmp"
             else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension.orEmpty())
                 ?: "application/octet-stream"
         }

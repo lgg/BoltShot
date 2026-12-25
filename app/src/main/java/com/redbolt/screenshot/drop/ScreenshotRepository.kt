@@ -9,7 +9,6 @@ import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
@@ -32,87 +31,83 @@ object ScreenshotStackLimit {
         items.sortedBy(ScreenshotItem::createdAt).takeLast(requestedLimit.coerceIn(1, ScreenshotRepository.MAX_ITEMS))
 }
 
-/** Local-only durable screenshot storage. Originals are copied before the source URI can expire. */
+/** Local-only durable screenshot storage. Index commits precede destructive cleanup. */
 class ScreenshotRepository(context: Context) : ScreenshotStack {
     private val app = context.applicationContext
     private val resolver: ContentResolver = app.contentResolver
     private val root = File(app.filesDir, "screenshot-stack")
     private val originals = File(root, "originals")
     private val thumbnails = File(root, "thumbnails")
-    private val manifest = File(root, "items.json")
-
+    private val manifest = android.util.AtomicFile(File(root, "items.json"))
     private val lock = locks.computeIfAbsent(root.absolutePath) { ReentrantLock() }
 
     override fun items(): List<ScreenshotItem> = lock.withLock {
         val saved = readManifest()
-        val available = saved.filter { it.originalFile.isFile && it.thumbnailFile.isFile }
+        val available = saved.filter { it.originalFile.isFile }
         if (available.size != saved.size) writeManifest(available)
         available
     }
 
     fun all(): List<ScreenshotItem> = items()
 
+    /** Missing previews are regenerated lazily without discarding the original. */
+    fun thumbnail(item: ScreenshotItem): Bitmap? = lock.withLock {
+        if (!item.originalFile.isFile) return@withLock null
+        if (!item.thumbnailFile.isFile) {
+            runCatching { createThumbnail(item.originalFile, item.thumbnailFile) }.getOrElse { return@withLock null }
+        }
+        BitmapFactory.decodeFile(item.thumbnailPath)
+    }
+
     fun trimToLimit(maxItems: Int): List<ScreenshotItem> = lock.withLock {
         val saved = readManifest()
-        val bounded = ScreenshotStackLimit.apply(saved, maxItems)
-        val keep = bounded.map(ScreenshotItem::id).toSet()
+        val bounded = ScreenshotStackLimit.apply(saved.filter { it.originalFile.isFile }, maxItems)
         writeManifest(bounded)
-        saved.filter { it.id !in keep }.forEach(::retainOriginalWithoutThumbnail)
-        pruneRetainedIfNeeded()
+        val keep = bounded.map(ScreenshotItem::id).toSet()
+        saved.filter { it.id !in keep }.forEach { it.thumbnailFile.delete() }
         bounded
     }
 
     override fun capture(uri: Uri, maxItems: Int): List<ScreenshotItem> = add(uri, maxItems)
 
     fun add(uri: Uri, maxItems: Int = DEFAULT_LIMIT): List<ScreenshotItem> = lock.withLock {
-        root.mkdirs(); originals.mkdirs(); thumbnails.mkdirs()
-        val id = UUID.randomUUID().toString()
-        val mime = resolver.getType(uri)?.takeIf { it.startsWith("image/") } ?: "image/png"
-        val original = File(originals, "$id${extensionFor(mime)}")
+        val current = readManifest()
+        val item = copyOriginal(uri)
         try {
-            resolver.openInputStream(uri)?.use { input -> original.outputStream().buffered().use { output ->
-                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                var written = 0L
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    written += count
-                    if (written > MAX_SINGLE_IMAGE_BYTES) throw IllegalArgumentException("Screenshot exceeds the local storage limit")
-                    output.write(buffer, 0, count)
-                }
-            } }
-                ?: throw IllegalStateException("Screenshot source could not be opened")
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(original.path, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IllegalArgumentException("Screenshot is not a readable image")
-            val thumb = File(thumbnails, "$id.jpg")
-            val sample = sampleSize(bounds.outWidth, bounds.outHeight, THUMB_EDGE)
-            val bitmap = BitmapFactory.decodeFile(original.path, BitmapFactory.Options().apply { inSampleSize = sample })
-                ?: throw IllegalArgumentException("Screenshot thumbnail could not be decoded")
-            try {
-                FileOutputStream(thumb).use {
-                    if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 78, it)) throw IllegalStateException("Thumbnail encoding failed")
-                }
-            } finally { bitmap.recycle() }
-            val current = readManifest().toMutableList()
-            current += ScreenshotItem(id, original.path, thumb.path, mime, System.currentTimeMillis())
-            var bounded = ScreenshotStackLimit.apply(current, maxItems)
-            val keep = bounded.map { it.id }.toSet()
+            createThumbnail(item.originalFile, item.thumbnailFile)
+            val bounded = ScreenshotStackLimit.apply(current.filter { it.originalFile.isFile } + item, maxItems)
+            ensureCapacity(current.map { it.originalPath }.toSet() + item.originalPath)
             writeManifest(bounded)
-            current.filter { it.id !in keep }.forEach(::retainOriginalWithoutThumbnail)
-            pruneRetainedIfNeeded()
-            while (bounded.size > 1 && totalStoredBytes() > MAX_TOTAL_BYTES) {
-                bounded.firstOrNull()?.let(::retainOriginalWithoutThumbnail)
-                bounded = bounded.drop(1)
-                writeManifest(bounded)
-                pruneRetainedIfNeeded()
-            }
+            val keep = bounded.map(ScreenshotItem::id).toSet()
+            current.filter { it.id !in keep }.forEach { it.thumbnailFile.delete() }
             bounded
-        } catch (error: Throwable) {
-            original.delete()
-            File(thumbnails, "$id.jpg").delete()
+        } catch (error: Exception) {
+            item.originalFile.delete()
+            item.thumbnailFile.delete()
             throw error
         }
+    }
+
+    /** Independent copy for legacy copy-and-delete/share flows. */
+    fun retainForTransfer(uri: Uri): Uri = lock.withLock {
+        val active = readManifest().map { it.originalPath }.toSet()
+        val item = copyOriginal(uri)
+        try {
+            ensureCapacity(active + item.originalPath)
+            item.contentUri(app)
+        } catch (error: Exception) {
+            item.originalFile.delete()
+            throw error
+        }
+    }
+
+    /** Update durable grace period before exporting a private URI; never touch unrelated providers. */
+    fun protectUri(uri: Uri) = lock.withLock {
+        if (uri.authority != "${app.packageName}.files") return@withLock
+        val name = uri.lastPathSegment ?: return@withLock
+        val file = File(originals, name)
+        require(file.parentFile == originals && file.isFile) { "Screenshot unavailable" }
+        check(file.setLastModified(System.currentTimeMillis())) { "Could not protect screenshot URI" }
     }
 
     override fun removeFromStack(id: String, deleteOriginal: Boolean): Boolean = remove(id, deleteOriginal)
@@ -122,28 +117,88 @@ class ScreenshotRepository(context: Context) : ScreenshotStack {
         val removed = before.firstOrNull { it.id == id } ?: return@withLock false
         writeManifest(before.filterNot { it.id == id })
         removed.thumbnailFile.delete()
-        if (deleteOriginal) removed.originalFile.delete()
-        pruneRetainedIfNeeded()
+        // Even opt-in deletion must not immediately invalidate an exported URI.
+        if (deleteOriginal && expired(removed.originalFile)) removed.originalFile.delete()
         true
     }
 
-    fun clear() = lock.withLock {
-        root.deleteRecursively()
+    fun clear() = lock.withLock { root.deleteRecursively() }
+
+    private fun copyOriginal(uri: Uri): ScreenshotItem {
+        root.mkdirs(); originals.mkdirs(); thumbnails.mkdirs()
+        val id = UUID.randomUUID().toString()
+        val temp = File(originals, "$id.part")
+        var finalFile: File? = null
+        try {
+            resolver.openInputStream(uri)?.use { input ->
+                temp.outputStream().buffered().use { output ->
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    var written = 0L
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        written += count
+                        require(written <= MAX_SINGLE_IMAGE_BYTES) { "Screenshot exceeds storage limit" }
+                        output.write(buffer, 0, count)
+                    }
+                }
+            } ?: error("Screenshot source could not be opened")
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(temp.path, bounds)
+            require(bounds.outWidth > 0 && bounds.outHeight > 0) { "Screenshot is not a readable image" }
+            val mime = bounds.outMimeType?.lowercase() ?: error("Unknown image format")
+            val extension = extensionFor(mime) ?: error("Unsupported image format")
+            val original = File(originals, "$id$extension")
+            check(temp.renameTo(original)) { "Could not store screenshot" }
+            finalFile = original
+            return ScreenshotItem(id, original.path, File(thumbnails, "$id.jpg").path, mime, System.currentTimeMillis())
+        } catch (error: Exception) {
+            temp.delete()
+            finalFile?.delete()
+            throw error
+        }
     }
 
-    private fun readManifest(): List<ScreenshotItem> = runCatching {
-        if (!manifest.isFile) return emptyList()
-        val array = JSONArray(manifest.readText())
-        (0 until array.length()).mapNotNull { index ->
-            val obj = array.optJSONObject(index) ?: return@mapNotNull null
-            runCatching {
-                ScreenshotItem(
-                    obj.getString("id"), obj.getString("original"), obj.getString("thumbnail"),
-                    obj.optString("mime", "image/png"), obj.getLong("createdAt"),
-                )
-            }.getOrNull()
-        }.sortedBy { it.createdAt }
-    }.getOrDefault(emptyList())
+    private fun createThumbnail(original: File, thumb: File) {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(original.path, bounds)
+        require(bounds.outWidth > 0 && bounds.outHeight > 0)
+        var sample = 1
+        while (bounds.outWidth / sample > THUMB_EDGE * 2 || bounds.outHeight / sample > THUMB_EDGE * 2) sample *= 2
+        val bitmap = BitmapFactory.decodeFile(original.path, BitmapFactory.Options().apply { inSampleSize = sample })
+            ?: error("Thumbnail could not be decoded")
+        try {
+            thumbnails.mkdirs()
+            val atomic = android.util.AtomicFile(thumb)
+            val stream = atomic.startWrite()
+            try {
+                check(bitmap.compress(Bitmap.CompressFormat.JPEG, 78, stream)) { "Thumbnail encoding failed" }
+                atomic.finishWrite(stream)
+            } catch (error: Exception) {
+                atomic.failWrite(stream)
+                throw error
+            }
+        } finally { bitmap.recycle() }
+    }
+
+    private fun readManifest(): List<ScreenshotItem> {
+        val bytes = try { manifest.readFully() } catch (error: java.io.FileNotFoundException) {
+            if (!manifest.baseFile.exists()) return emptyList()
+            throw error
+        }
+        // A damaged index is not equivalent to an empty one: never overwrite it on capture.
+        val array = JSONArray(bytes.toString(Charsets.UTF_8))
+        return (0 until array.length()).mapNotNull { index ->
+            val obj = array.getJSONObject(index)
+            val item = ScreenshotItem(obj.getString("id"), obj.getString("original"), obj.getString("thumbnail"),
+                obj.getString("mime"), obj.getLong("createdAt"))
+            item.takeIf {
+                it.originalFile.canonicalFile.parentFile == originals.canonicalFile &&
+                    it.thumbnailFile.canonicalFile.parentFile == thumbnails.canonicalFile &&
+                    it.mimeType.startsWith("image/")
+            }
+        }.distinctBy { it.id }.sortedBy { it.createdAt }
+    }
 
     private fun writeManifest(items: List<ScreenshotItem>) {
         root.mkdirs()
@@ -152,52 +207,43 @@ class ScreenshotRepository(context: Context) : ScreenshotStack {
             array.put(JSONObject().put("id", item.id).put("original", item.originalPath)
                 .put("thumbnail", item.thumbnailPath).put("mime", item.mimeType).put("createdAt", item.createdAt))
         }
-        val temp = File(root, "items.json.tmp")
-        temp.writeText(array.toString())
+        val stream = manifest.startWrite()
         try {
-            java.nio.file.Files.move(
-                temp.toPath(), manifest.toPath(),
-                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-            )
-        } catch (_: Exception) {
-            if (manifest.exists() && !manifest.delete()) throw IllegalStateException("Could not replace screenshot index")
-            if (!temp.renameTo(manifest)) throw IllegalStateException("Could not save screenshot index")
+            stream.write(array.toString().toByteArray(Charsets.UTF_8))
+            manifest.finishWrite(stream)
+        } catch (error: Exception) {
+            manifest.failWrite(stream)
+            throw error
         }
     }
 
-    /** Keep the original in place so outstanding FileProvider URI grants remain valid. */
-    private fun retainOriginalWithoutThumbnail(item: ScreenshotItem) {
-        item.thumbnailFile.delete()
-    }
-
-    private fun totalStoredBytes(): Long = originals.listFiles().orEmpty()
+    private fun totalStoredBytes(): Long = (originals.listFiles().orEmpty() + thumbnails.listFiles().orEmpty())
         .filter(File::isFile).sumOf(File::length)
 
-    private fun pruneRetainedIfNeeded() {
+    private fun expired(file: File): Boolean = System.currentTimeMillis() - file.lastModified() > URI_GRACE_MS
+
+    private fun ensureCapacity(active: Set<String>) {
         var excess = totalStoredBytes() - MAX_TOTAL_BYTES
         if (excess <= 0) return
-        val active = readManifest().mapTo(mutableSetOf()) { it.originalPath }
-        originals.listFiles().orEmpty().filter { it.isFile && it.absolutePath !in active }
-            .sortedBy(File::lastModified).forEach { file ->
+        originals.listFiles().orEmpty().filter {
+            it.isFile && it.absolutePath !in active && expired(it)
+        }.sortedBy(File::lastModified).forEach { file ->
             if (excess <= 0) return
-            val size = file.length()
-            file.delete()
-            excess -= size
+            val bytes = file.length()
+            if (file.delete()) excess -= bytes
         }
+        check(excess <= 0) { "Screenshot storage full; clear old copies or try later" }
     }
 
-    private fun extensionFor(mime: String): String = when (mime.lowercase()) {
-        "image/jpeg", "image/jpg" -> ".jpg"
+    private fun extensionFor(mime: String): String? = when (mime) {
+        "image/jpeg" -> ".jpg"
         "image/webp" -> ".webp"
         "image/heic", "image/heif" -> ".heic"
-        else -> ".png"
-    }
-
-    private fun sampleSize(width: Int, height: Int, edge: Int): Int {
-        var sample = 1
-        while (width / sample > edge * 2 || height / sample > edge * 2) sample *= 2
-        return sample
+        "image/png" -> ".png"
+        "image/gif" -> ".gif"
+        "image/bmp" -> ".bmp"
+        "image/avif" -> ".avif"
+        else -> null
     }
 
     companion object {
@@ -207,5 +253,6 @@ class ScreenshotRepository(context: Context) : ScreenshotStack {
         private const val THUMB_EDGE = 360
         private const val MAX_SINGLE_IMAGE_BYTES = 64L * 1024L * 1024L
         private const val MAX_TOTAL_BYTES = 512L * 1024L * 1024L
+        private const val URI_GRACE_MS = 24L * 60L * 60L * 1000L
     }
 }

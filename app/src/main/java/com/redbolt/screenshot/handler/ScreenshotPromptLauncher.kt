@@ -31,6 +31,12 @@ object ScreenshotPromptLauncher {
         if (Settings.canDrawOverlays(context) && ScreenshotOverlay.show(context, uri)) {
             return
         }
+        if (uri != testUri) {
+            // Background activity launches may be silently denied on recent Android versions.
+            if (prefs.floatingStackEnabled) ScreenshotOverlay.captureStackOnly(context, uri, prefs.stackItemLimit)
+            ScreenshotNotifier.showPrompt(context, uri)
+            return
+        }
         if (launchPromptActivity(context, uri)) {
             return
         }

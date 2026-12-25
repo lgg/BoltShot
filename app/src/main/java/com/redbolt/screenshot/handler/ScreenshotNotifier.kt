@@ -104,7 +104,29 @@ object ScreenshotNotifier {
             )
         }
 
-        manager.notify(notificationId(uri), builder.build())
+        runCatching { manager.notify(notificationId(uri), builder.build()) }
+    }
+
+    fun showShareDeleteConfirmation(context: Context, uri: Uri) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val sender = runCatching { android.provider.MediaStore.createDeleteRequest(context.contentResolver, listOf(uri)).intentSender }.getOrNull() ?: return
+        val intent = Intent(context, ScreenshotPromptActivity::class.java).apply {
+            data = uri
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            putExtra(ScreenshotPromptActivity.EXTRA_URI, uri.toString())
+            putExtra(ScreenshotPromptActivity.EXTRA_DELETE_ONLY, true)
+            putExtra(ScreenshotPromptActivity.EXTRA_DELETE_INTENT, sender)
+            putExtra(ScreenshotPromptActivity.EXTRA_DELETE_CANCEL_MESSAGE, "Original kept")
+            putExtra(ScreenshotPromptActivity.EXTRA_DELETE_SUCCESS_MESSAGE, "Original deleted")
+        }
+        val click = PendingIntent.getActivity(context, uri.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        ensureChannels(context)
+        val notification = NotificationCompat.Builder(context, CHANNEL_PROMPT)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Delete original screenshot?")
+            .setContentText("Share target selected. The original is kept until you confirm deletion.")
+            .setContentIntent(click).setAutoCancel(true).build()
+        runCatching { context.getSystemService(NotificationManager::class.java)?.notify(notificationId(uri), notification) }
     }
 
     fun cancelPrompt(context: Context, uri: Uri) {
@@ -130,7 +152,11 @@ object ScreenshotNotifier {
     private fun loadThumbnail(context: Context, uri: Uri): Bitmap? {
         return runCatching {
             context.contentResolver.openInputStream(uri)?.use { input ->
-                BitmapFactory.decodeStream(input)
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeStream(input, null, bounds)
+                var sample = 1
+                while (bounds.outWidth / sample > 512 || bounds.outHeight / sample > 512) sample *= 2
+                context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) }
             }
         }.getOrNull()
     }

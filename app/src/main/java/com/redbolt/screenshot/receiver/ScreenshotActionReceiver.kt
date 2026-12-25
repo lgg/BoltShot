@@ -14,6 +14,13 @@ class ScreenshotActionReceiver : BroadcastReceiver() {
         val uriString = intent.getStringExtra(EXTRA_URI) ?: return
         val uri = Uri.parse(uriString)
         when (intent.action) {
+            ACTION_SHARE_SELECTED -> {
+                // Only a system chooser selection, not a lifecycle transition, reaches this path.
+                if (intent.extras?.containsKey(Intent.EXTRA_CHOSEN_COMPONENT) == true) {
+                    ScreenshotActions.onShareCompleted(context, uri, intent.getBooleanExtra("delete_after_share", false))
+                }
+                return
+            }
             ACTION_COPY_DELETE -> ScreenshotActions.copyAndDelete(context, uri)
             ACTION_COPY_SAVE -> ScreenshotActions.copyAndSave(context, uri)
             ACTION_DISMISS -> ScreenshotActions.dismissScreenshot(context, uri)
@@ -30,6 +37,7 @@ class ScreenshotActionReceiver : BroadcastReceiver() {
     }
 
     companion object {
+        const val ACTION_SHARE_SELECTED = "com.redbolt.screenshot.SHARE_SELECTED"
         const val ACTION_COPY_DELETE = "com.redbolt.screenshot.COPY_DELETE"
         const val ACTION_COPY_SAVE = "com.redbolt.screenshot.COPY_SAVE"
         const val ACTION_DISMISS = "com.redbolt.screenshot.DISMISS"

@@ -22,11 +22,11 @@
     <string name="move_down">Move down</string>
     <string name="dismiss_preview_title">DISMISS SYSTEM PREVIEW</string>
     <string name="dismiss_preview_subtitle_on">Accessibility on — auto-dismisses the Android corner preview</string>
-    <string name="dismiss_preview_subtitle_off">Optional — uses accessibility to dismiss the corner preview</string>
+    <string name="dismiss_preview_subtitle_off">Unavailable for safety: Android provides no reliable preview-only dismissal signal</string>
     <string name="enable_dismiss_preview">ENABLE IN ACCESSIBILITY</string>
     <string name="dismiss_preview_delay_title">PREVIEW DISMISS DELAY</string>
     <string name="dismiss_preview_delay_subtitle">How long to wait before dismissing the system preview</string>
-    <string name="accessibility_dismiss_preview_description">Dismisses the Android screenshot corner preview a few seconds after you take a screenshot. Used only when enabled in BoltShot settings.</string>
+    <string name="accessibility_dismiss_preview_description">Reserved for device-validated screenshot preview dismissal; does not send Back to arbitrary apps.</string>
     <string name="channel_monitor">Monitor</string>
     <string name="channel_prompt">Screenshot prompt</string>
     <string name="overlay_permission_title">FLOATING PROMPT</string>
@@ -64,7 +64,7 @@
     <string name="smart_drop_accessibility_off">Optional; Android requires explicit system approval to inspect focused targets</string>
     <string name="smart_drop_enable">OPEN ACCESSIBILITY SETTINGS</string>
     <string name="drop_methods_title">DROP PIPELINE</string>
-    <string name="drop_methods_subtitle">Methods run in order; fallback only follows definite failure. Uncertain results stop to prevent duplicate images. Clipboard Only just copies.</string>
+    <string name="drop_methods_subtitle">Long-press starts native drag only in native mode. INSERT or custom drag uses enabled post-gesture methods in order. Uncertain results stop; Clipboard Only just copies.</string>
     <string name="drop_native_title">NATIVE IMAGE DRAG</string>
     <string name="drop_native_subtitle">Android global drag with image URI and read grant</string>
     <string name="drop_smart_title">SMART DROP</string>

@@ -36,6 +36,7 @@ class ScreenshotMonitorService : LifecycleService() {
     override fun onDestroy() {
         detector?.stop()
         detector = null
+        ScreenshotOverlay.hide(this)
         super.onDestroy()
     }
 
@@ -50,6 +51,8 @@ class ScreenshotMonitorService : LifecycleService() {
                 return
             }
             ScreenshotOverlay.captureStackOnly(this, uri, prefs.stackItemLimit)
+            ScreenshotNotifier.showPrompt(this, uri)
+            return
         }
         if (!prefs.showInstantPrompt) {
             ScreenshotNotifier.showPrompt(this, uri)
@@ -61,7 +64,9 @@ class ScreenshotMonitorService : LifecycleService() {
     companion object {
         fun start(context: Context) {
             val intent = Intent(context, ScreenshotMonitorService::class.java)
-            ContextCompat.startForegroundService(context, intent)
+            val permission = if (android.os.Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_IMAGES else android.Manifest.permission.READ_EXTERNAL_STORAGE
+            if (ContextCompat.checkSelfPermission(context, permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
+            runCatching { ContextCompat.startForegroundService(context, intent) }
         }
 
         fun stop(context: Context) {
