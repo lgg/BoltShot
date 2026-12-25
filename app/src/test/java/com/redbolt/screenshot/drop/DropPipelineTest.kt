@@ -312,6 +312,13 @@ class DropPipelineTest {
         assertFalse(com.redbolt.screenshot.handler.ScreenshotActions.isScreenshot("IMG_1234.jpg", "DCIM/Camera/"))
     }
 
+    @Test fun chooserReturnOrEmptyCallbackDoesNotConfirmShareTarget() {
+        val intent = android.content.Intent()
+        assertFalse(com.redbolt.screenshot.receiver.shareTargetSelected(intent))
+        intent.putExtra(android.content.Intent.EXTRA_CHOSEN_COMPONENT, android.content.ComponentName("test.receiver", "test.receiver.Activity"))
+        assertTrue(com.redbolt.screenshot.receiver.shareTargetSelected(intent))
+    }
+
     private fun request(target: DropTarget? = this.target) = DropRequest(Uri.parse("content://test/image"), "image/png", target)
 
     private class FakeMethod(override val id: String, private val outcome: DropOutcome) : DropMethod {

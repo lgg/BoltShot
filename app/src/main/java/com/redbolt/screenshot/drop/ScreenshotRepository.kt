@@ -217,8 +217,8 @@ class ScreenshotRepository(context: Context) : ScreenshotStack {
         }
     }
 
-    private fun totalStoredBytes(): Long = (originals.listFiles().orEmpty() + thumbnails.listFiles().orEmpty())
-        .filter(File::isFile).sumOf(File::length)
+    private fun totalStoredBytes(): Long = originals.listFiles().orEmpty().filter(File::isFile).sumOf(File::length) +
+        thumbnails.listFiles().orEmpty().filter(File::isFile).sumOf(File::length)
 
     private fun expired(file: File): Boolean = System.currentTimeMillis() - file.lastModified() > URI_GRACE_MS
 
