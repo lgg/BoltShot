@@ -12,18 +12,21 @@ class SmartPasteMethod : DropMethod {
     override val id = DropMethodIds.SMART
     override fun execute(context: Context, request: DropRequest): DropResult {
         val expected = request.target ?: return DropResult(DropOutcome.UNSUPPORTED, "No verified drop target", id)
-        val current = TargetAccessRegistry.active?.focusedTarget()
+        val access = TargetAccessRegistry.active
+            ?: return DropResult(DropOutcome.UNSUPPORTED, "Accessibility target service is unavailable", id)
+        val current = access.focusedTarget()
             ?: return DropResult(DropOutcome.UNSUPPORTED, "Enable BoltShot target detection and focus an editable image field", id)
         if (!sameTarget(expected, current)) return DropResult(DropOutcome.UNCERTAIN, "Focused target changed during drag", id)
-        val attempt = TargetAccessRegistry.active?.pasteImage(current, request.image, request.mimeType)
+        val attempt = access.pasteImage(current, request.image, request.mimeType)
             ?: return DropResult(DropOutcome.UNSUPPORTED, "Accessibility target service is unavailable", id)
-        if (!attempt.accepted) return DropResult(DropOutcome.FAILED, "Target rejected paste action", id)
+        if (!attempt.accepted) return DropResult(DropOutcome.UNCERTAIN, "Paste was dispatched but Android reported failure; no retry is safe", id)
         DropVerificationState.set(attempt.targetPackage, attempt.imageNodeCountBefore)
         return DropResult(DropOutcome.SUCCESS, "Paste action dispatched; awaiting attachment UI verification", id)
     }
 
     private fun sameTarget(a: DropTarget, b: DropTarget): Boolean =
-        a.packageName == b.packageName && a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom
+        a.editable && b.editable && b.focused && a.windowId == b.windowId && a.viewId == b.viewId &&
+            a.packageName == b.packageName && a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom
 }
 
 class ClipboardOnlyMethod : DropMethod {
@@ -33,6 +36,7 @@ class ClipboardOnlyMethod : DropMethod {
         if (!request.mimeType.startsWith("image/")) return DropResult(DropOutcome.UNSUPPORTED, "Only image clipboard content is supported", id)
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             ?: return DropResult(DropOutcome.FAILED, "Android clipboard service unavailable", id)
+        ScreenshotRepository(context).protectUri(request.image)
         clipboard.setPrimaryClip(ClipData.newUri(context.contentResolver, "Screenshot", request.image))
         return DropResult(DropOutcome.COPIED, "Image copied; paste it manually. Copying is not attachment success.", id)
     }
@@ -108,42 +112,54 @@ object DropPipelineProvider {
         AccessibilityResultVerifier().verify(context, request, DropMethodIds.NATIVE, startedAtMs)
 }
 
-class FileDropDiagnostics(context: Context) : DropDiagnostics {
-    private val file = java.io.File(context.applicationContext.filesDir, "drop-diagnostics.json")
-    init { synchronized(this) { runCatching { write(read().takeLast(MAX_ENTRIES)) } } }
+/** Diagnostics are best-effort; a full disk must never change a drop outcome. */
+fun DropDiagnostics.recordSafely(result: DropResult, targetPackage: String?, usedFallback: Boolean) {
+    runCatching { record(result, targetPackage, usedFallback) }
+}
 
-    @Synchronized override fun record(result: DropResult, targetPackage: String?, usedFallback: Boolean) {
+class FileDropDiagnostics(context: Context) : DropDiagnostics {
+    private val file = android.util.AtomicFile(java.io.File(context.applicationContext.filesDir, "drop-diagnostics.json"))
+    private val lock = locks.computeIfAbsent(file.baseFile.absolutePath) { Any() }
+
+    override fun record(result: DropResult, targetPackage: String?, usedFallback: Boolean) = synchronized(lock) {
         val now = System.currentTimeMillis()
-        val entries = read().filter { now - it.optLong("at", now) <= RETENTION_MS }.toMutableList()
+        val entries = read().toMutableList()
         entries += JSONObject().put("at", now).put("method", result.methodId).put("outcome", result.outcome.name)
             .put("reason", result.reason.take(160)).put("elapsedMs", result.elapsedMs)
             .put("targetPackage", targetPackage).put("fallback", usedFallback)
-        while (entries.size > MAX_ENTRIES) entries.removeAt(0)
-        runCatching { write(entries) }
+        write(entries.takeLast(MAX_ENTRIES))
     }
 
-    @Synchronized fun clear() { file.delete() }
+    fun clear() = synchronized(lock) { file.delete() }
 
-    @Synchronized fun recentDescriptions(limit: Int = 20): List<String> = read().takeLast(limit.coerceIn(1, MAX_ENTRIES)).asReversed().map { entry ->
-        val target = entry.optString("targetPackage").takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()
-        val fallback = if (entry.optBoolean("fallback")) " · fallback" else ""
-        "${entry.optString("method").uppercase()} · ${entry.optString("outcome")} · ${entry.optLong("elapsedMs")} ms$target$fallback · ${entry.optString("reason")}"
+    fun recentDescriptions(limit: Int = 20): List<String> = synchronized(lock) {
+        read().takeLast(limit.coerceIn(1, MAX_ENTRIES)).asReversed().map { entry ->
+            val target = entry.optString("targetPackage").takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()
+            val fallback = if (entry.optBoolean("fallback")) " · fallback" else ""
+            "${entry.optString("method").uppercase()} · ${entry.optString("outcome")} · ${entry.optLong("elapsedMs")} ms$target$fallback · ${entry.optString("reason")}"
+        }
     }
 
     private fun read(): List<JSONObject> = runCatching {
-        val array = JSONArray(file.readText())
+        val array = JSONArray(file.readFully().toString(Charsets.UTF_8))
+        val now = System.currentTimeMillis()
         (0 until array.length()).mapNotNull(array::optJSONObject)
+            .filter { now - it.optLong("at", 0) in 0..RETENTION_MS }.takeLast(MAX_ENTRIES)
     }.getOrDefault(emptyList())
 
     private fun write(entries: List<JSONObject>) {
-        file.parentFile?.mkdirs()
-        val tmp = java.io.File(file.parentFile, "${file.name}.tmp")
-        tmp.writeText(JSONArray(entries).toString())
-        if (file.exists()) file.delete()
-        if (!tmp.renameTo(file)) throw IllegalStateException("Could not save drop diagnostics")
+        val stream = file.startWrite()
+        try {
+            stream.write(JSONArray(entries).toString().toByteArray(Charsets.UTF_8))
+            file.finishWrite(stream)
+        } catch (error: Exception) {
+            file.failWrite(stream)
+            throw error
+        }
     }
 
     companion object {
+        private val locks = ConcurrentHashMap<String, Any>()
         private const val MAX_ENTRIES = 100
         private const val RETENTION_MS = 7L * 24L * 60L * 60L * 1000L
     }

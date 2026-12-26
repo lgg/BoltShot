@@ -1,9 +1,6 @@
 package com.redbolt.screenshot.overlay
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
-import android.graphics.BitmapFactory
 import android.view.View
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
@@ -76,6 +73,8 @@ import com.redbolt.screenshot.ui.theme.BoltTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.DisposableEffect
+import com.redbolt.screenshot.drop.recordSafely
 
 @Composable
 fun ScreenshotStackContent(
@@ -91,13 +90,16 @@ fun ScreenshotStackContent(
     val observedRefreshVersion = refreshVersion
     val colors = BoltTheme.colors
     val view = LocalView.current
-    val expandedWidth = (LocalConfiguration.current.screenWidthDp - 16).coerceIn(280, 360).dp
+    val expandedWidth = (LocalConfiguration.current.screenWidthDp - 16).coerceIn(160, 360).dp
     var expanded by remember { mutableStateOf(false) }
     var dragStatus by remember { mutableStateOf(context.getString(com.redbolt.screenshot.R.string.stack_drag_hint)) }
     val dragController = remember { NativeImageDragController() }
     val dropSettings = remember { DropSettings(context) }
     val diagnostics = remember { FileDropDiagnostics(context) }
     val highlighter = remember { TargetHighlighterRegistry.create(context) }
+    DisposableEffect(Unit) {
+        onDispose { dragController.cancel(); highlighter.clear() }
+    }
 
     Surface(
         modifier = Modifier.width(if (expanded) expandedWidth else 80.dp).padding(8.dp)
@@ -208,8 +210,32 @@ private fun ScreenshotThumbnail(
     var swiped by remember(item.id) { mutableStateOf(false) }
     var coordinates by remember(item.id) { mutableStateOf<LayoutCoordinates?>(null) }
     val customDragController = remember(item.id) { CustomTrackingDragController(RegisteredTargetDetector, highlighter) }
+    var ownsGesture by remember(item.id) { mutableStateOf(false) }
+    DisposableEffect(item.id) {
+        onDispose { if (ownsGesture) { customDragController.cancel(); StackOperation.release() } }
+    }
+    fun removeItem(deleteOriginal: Boolean = false) {
+        runCatching { repository.remove(item.id, deleteOriginal) }.onSuccess { onChanged() }
+            .onFailure { onStatus("Screenshot index could not be updated; image kept") }
+    }
+    fun runRequest(request: DropRequest) {
+        val order = dropSettings.enabledOrder()
+        val pipeline = DropPipelineProvider.create(diagnostics)
+        Thread {
+            val result = runCatching { pipeline.execute(context, request, order) }.getOrElse {
+                DropResult(DropOutcome.UNCERTAIN, "Insertion failed; screenshot kept", "pipeline")
+            }
+            Handler(Looper.getMainLooper()).post {
+                try {
+                    highlighter.clear()
+                    onStatus("${result.outcome}: ${result.reason}")
+                    if (result.outcome == DropOutcome.SUCCESS) removeItem(preferences.stackAutoDelete)
+                } finally { StackOperation.release() }
+            }
+        }.start()
+    }
     val bitmap by produceState<android.graphics.Bitmap?>(initialValue = null, key1 = item.thumbnailPath) {
-        value = withContext(Dispatchers.IO) { if (item.thumbnailFile.isFile) BitmapFactory.decodeFile(item.thumbnailPath) else null }
+        value = withContext(Dispatchers.IO) { runCatching { repository.thumbnail(item) }.getOrNull() }
     }
     Box(
         modifier = Modifier
@@ -223,11 +249,10 @@ private fun ScreenshotThumbnail(
                     detectVerticalDragGestures(
                         onVerticalDrag = { change, amount ->
                             dragY += amount
-                            if (dragY < -76f && !swiped) {
+                            if (dragY < -76f * view.resources.displayMetrics.density && !swiped && !StackOperation.busy()) {
                                 swiped = true
                                 change.consume()
-                                repository.remove(item.id)
-                                onChanged()
+                                removeItem()
                             }
                         },
                         onDragEnd = { dragY = 0f; swiped = false },
@@ -235,35 +260,49 @@ private fun ScreenshotThumbnail(
                     )
                 }
             }
-            .pointerInput(item.id, item.mimeType, preferences.useCustomTrackingDrag) {
+            .pointerInput(item.id, item.mimeType, preferences.useCustomTrackingDrag, bitmap) {
                 if (preferences.useCustomTrackingDrag) {
                     detectDragGesturesAfterLongPress(
                         onDragStart = { position ->
-                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                            customDragController.begin(item.contentUri(context), item.mimeType)
-                            coordinates?.toScreenCoordinates(view, position)?.let { customDragController.move(it.x, it.y) }
+                            if (StackOperation.acquire()) {
+                                ownsGesture = true
+                                runCatching {
+                                    val uri = item.contentUri(context)
+                                    repository.protectUri(uri)
+                                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                    customDragController.begin(uri, item.mimeType)
+                                    coordinates?.toScreenCoordinates(view, position)?.let { customDragController.move(it.x, it.y) }
+                                }.onFailure {
+                                    ownsGesture = false
+                                    StackOperation.release()
+                                    onStatus("Screenshot unavailable; drag cancelled")
+                                }
+                            }
                         },
                         onDrag = { change, _ ->
-                            coordinates?.toScreenCoordinates(view, change.position)?.let { customDragController.move(it.x, it.y) }
+                            if (ownsGesture) coordinates?.toScreenCoordinates(view, change.position)?.let { customDragController.move(it.x, it.y) }
                             change.consume()
                         },
                         onDragEnd = {
-                            val pipeline = DropPipelineProvider.create(diagnostics)
-                            Thread {
-                                val result = customDragController.finish(context, pipeline, dropSettings.enabledOrder())
-                                Handler(Looper.getMainLooper()).post {
-                                    highlighter.clear()
-                                    onStatus("${result.outcome}: ${result.reason}")
-                                    if (result.outcome == DropOutcome.SUCCESS) {
-                                        repository.remove(item.id, deleteOriginal = preferences.stackAutoDelete)
-                                        onChanged()
-                                    }
-                                }
-                            }.start()
+                            if (ownsGesture) {
+                                ownsGesture = false
+                                val request = runCatching { customDragController.takeRequest() }.getOrNull()
+                                if (request == null) {
+                                    customDragController.cancel()
+                                    StackOperation.release()
+                                    diagnostics.recordSafely(DropResult(DropOutcome.CANCELLED, "No target at release", "custom"), null, false)
+                                    onStatus("No editable target at release; screenshot kept.")
+                                } else runRequest(request)
+                            }
                         },
                         onDragCancel = {
-                            customDragController.cancel()
-                            onStatus("Custom drag cancelled. Screenshot kept.")
+                            if (ownsGesture) {
+                                ownsGesture = false
+                                customDragController.cancel()
+                                StackOperation.release()
+                                diagnostics.recordSafely(DropResult(DropOutcome.CANCELLED, "Custom drag cancelled", "custom"), null, false)
+                                onStatus("Custom drag cancelled. Screenshot kept.")
+                            }
                         },
                     )
                 } else {
@@ -272,14 +311,19 @@ private fun ScreenshotThumbnail(
                             onStatus("Native image drag is disabled in Drop Pipeline settings")
                             return@detectTapGestures
                         }
-                        TargetAccessRegistry.active?.clearLastDragTarget()
-                        val uri = item.contentUri(context)
+                        if (!StackOperation.acquire()) return@detectTapGestures
+                        val uri = runCatching { item.contentUri(context).also { repository.protectUri(it) } }.getOrElse {
+                            StackOperation.release()
+                            onStatus("Screenshot unavailable; drag cancelled")
+                            return@detectTapGestures
+                        }
                         val dragStartedAt = SystemClock.elapsedRealtime()
-                        val started = dragController.start(view, uri, item.mimeType) { accepted ->
+                        val started = dragController.start(view, uri, item.mimeType, bitmap) { accepted ->
                             handleNativeDragResult(context, item, repository, preferences, accepted, dragStartedAt, onStatus, onChanged)
                         }
                         if (!started) {
-                            diagnostics.record(DropResult(DropOutcome.UNSUPPORTED, "Native drag could not be started", DropMethodIds.NATIVE,
+                            StackOperation.release()
+                            diagnostics.recordSafely(DropResult(DropOutcome.UNSUPPORTED, "Native drag could not be started", DropMethodIds.NATIVE,
                                 SystemClock.elapsedRealtime() - dragStartedAt), null, false)
                             onStatus("Native image drag is unavailable on this Android version")
                         }
@@ -297,20 +341,25 @@ private fun ScreenshotThumbnail(
             Box(
                 modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(44.dp)
                     .clip(CircleShape).background(colors.background.copy(alpha = 0.82f))
-                                .clickable { repository.remove(item.id); onChanged() },
+                                .clickable { if (!StackOperation.busy()) removeItem() },
                 contentAlignment = Alignment.Center,
             ) { Text("×", color = colors.textPrimary, fontSize = 17.sp) }
         }
         Box(
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(44.dp)
                 .background(colors.background.copy(alpha = 0.88f)).clickable {
-                    val uri = item.contentUri(context)
+                    if (!StackOperation.acquire()) return@clickable
                     val copyStartedAt = SystemClock.elapsedRealtime()
-                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newUri(context.contentResolver, "Screenshot", uri))
-                    diagnostics.record(DropResult(DropOutcome.COPIED, "Image copied for manual paste", DropMethodIds.CLIPBOARD,
-                        SystemClock.elapsedRealtime() - copyStartedAt), null, false)
-                    onStatus(context.getString(com.redbolt.screenshot.R.string.stack_copied))
+                    try {
+                        val uri = item.contentUri(context)
+                        repository.protectUri(uri)
+                        val result = com.redbolt.screenshot.drop.ClipboardOnlyMethod().execute(context, DropRequest(uri, item.mimeType, null))
+                        diagnostics.recordSafely(result.copy(elapsedMs = SystemClock.elapsedRealtime() - copyStartedAt), null, false)
+                        onStatus(if (result.outcome == DropOutcome.COPIED) context.getString(com.redbolt.screenshot.R.string.stack_copied) else result.reason)
+                    } catch (_: Exception) {
+                        diagnostics.recordSafely(DropResult(DropOutcome.UNCERTAIN, "Clipboard operation failed", DropMethodIds.CLIPBOARD), null, false)
+                        onStatus("Clipboard operation failed; screenshot kept")
+                    } finally { StackOperation.release() }
                 },
             contentAlignment = Alignment.Center,
         ) {
@@ -322,21 +371,21 @@ private fun ScreenshotThumbnail(
                 .sizeIn(minWidth = 48.dp, minHeight = 44.dp)
                 .clip(RoundedCornerShape(8.dp)).background(colors.accent)
                 .clickable {
-                    val target = TargetAccessRegistry.active?.focusedTarget()
-                    if (target != null) highlighter.highlight(target)
-                    val request = DropRequest(item.contentUri(context), item.mimeType, target)
-                    val pipeline = DropPipelineProvider.create(diagnostics)
-                    Thread {
-                        val result = pipeline.execute(context, request, dropSettings.enabledOrder())
-                        Handler(Looper.getMainLooper()).post {
-                            highlighter.clear()
-                            onStatus("${result.outcome}: ${result.reason}")
-                            if (result.outcome == com.redbolt.screenshot.drop.DropOutcome.SUCCESS) {
-                                repository.remove(item.id, deleteOriginal = preferences.stackAutoDelete)
-                                onChanged()
-                            }
-                        }
-                    }.start()
+                    if (!StackOperation.acquire()) return@clickable
+                    try {
+                        val target = TargetAccessRegistry.active?.focusedTarget()
+                        if (target != null) highlighter.highlight(target)
+                        val uri = item.contentUri(context)
+                        repository.protectUri(uri)
+                        if (target == null) {
+                            StackOperation.release()
+                            onStatus("Focus an editable target before choosing INSERT. Use COPY for manual paste.")
+                        } else runRequest(DropRequest(uri, item.mimeType, target))
+                    } catch (_: Exception) {
+                        highlighter.clear()
+                        StackOperation.release()
+                        onStatus("Screenshot or target unavailable; image kept")
+                    }
                 }.padding(horizontal = 8.dp),
             contentAlignment = Alignment.Center,
         ) { Text("INSERT", color = colors.background, fontSize = 8.sp, fontWeight = FontWeight.Bold) }
@@ -344,6 +393,7 @@ private fun ScreenshotThumbnail(
 }
 
 private fun LayoutCoordinates.toScreenCoordinates(host: View, local: Offset): Offset {
+    if (!isAttached) return Offset.Unspecified
     val window = localToWindow(local)
     val windowLocation = IntArray(2)
     val screenLocation = IntArray(2)
@@ -365,39 +415,52 @@ private fun handleNativeDragResult(
     onStatus: (String) -> Unit,
     onChanged: () -> Unit,
 ) {
+    val target = TargetAccessRegistry.active?.lastDragTarget()
+    TargetAccessRegistry.active?.clearLastDragTarget()
     if (!accepted) {
-        val target = TargetAccessRegistry.active?.lastDragTarget()
-        DropVerificationState.remove(target?.packageName)
-        FileDropDiagnostics(context).record(
+        DropVerificationState.clearAll()
+        FileDropDiagnostics(context).recordSafely(
             DropResult(DropOutcome.UNCERTAIN, "Android reported unconsumed drag; cancellation and rejection are indistinguishable", DropMethodIds.NATIVE,
                 SystemClock.elapsedRealtime() - startedAtMs),
             target?.packageName,
             false,
         )
         onStatus("Drop was rejected or cancelled; Android does not distinguish these outcomes. No paste fallback was run; screenshot kept.")
+        StackOperation.release()
         return
     }
-    val target = TargetAccessRegistry.active?.lastDragTarget()
     if (target == null) {
-        FileDropDiagnostics(context).record(
+        DropVerificationState.clearAll()
+        FileDropDiagnostics(context).recordSafely(
             DropResult(DropOutcome.UNCERTAIN, "Android accepted drag without observable target evidence", DropMethodIds.NATIVE,
                 SystemClock.elapsedRealtime() - startedAtMs),
             null,
             false,
         )
         onStatus("Android accepted the drop, but no target evidence was available. Screenshot kept.")
+        StackOperation.release()
         return
     }
     Thread {
-        val request = DropRequest(item.contentUri(context), item.mimeType, target)
-        val result = DropPipelineProvider.verifyNative(context, request, startedAtMs)
-        FileDropDiagnostics(context).record(result, target.packageName, false)
+        val result = runCatching {
+            DropPipelineProvider.verifyNative(context, DropRequest(item.contentUri(context), item.mimeType, target), startedAtMs)
+        }.getOrElse { DropResult(DropOutcome.UNCERTAIN, "Verification failed; screenshot kept", DropMethodIds.NATIVE) }
+        FileDropDiagnostics(context).recordSafely(result, target.packageName, false)
         Handler(Looper.getMainLooper()).post {
-            onStatus("${result.outcome}: ${result.reason}")
-            if (result.outcome == DropOutcome.SUCCESS) {
-                repository.remove(item.id, deleteOriginal = preferences.stackAutoDelete)
-                onChanged()
-            }
+            try {
+                onStatus("${result.outcome}: ${result.reason}")
+                if (result.outcome == DropOutcome.SUCCESS) {
+                    runCatching { repository.remove(item.id, deleteOriginal = preferences.stackAutoDelete) }.onSuccess { onChanged() }
+                }
+            } finally { StackOperation.release() }
         }
     }.start()
+}
+
+/** One insertion at a time, including verification and native gesture lifetime. */
+internal object StackOperation {
+    private val active = java.util.concurrent.atomic.AtomicBoolean(false)
+    fun acquire() = active.compareAndSet(false, true)
+    fun busy() = active.get()
+    fun release() { active.set(false) }
 }

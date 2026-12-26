@@ -3,9 +3,13 @@
     <cloud-backup>
         <exclude domain="file" path="screenshot-stack/" />
         <exclude domain="file" path="drop-diagnostics.json" />
+        <exclude domain="file" path="drop-diagnostics.json.bak" />
+        <exclude domain="file" path="drop-diagnostics.json.new" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="screenshot-stack/" />
         <exclude domain="file" path="drop-diagnostics.json" />
+        <exclude domain="file" path="drop-diagnostics.json.bak" />
+        <exclude domain="file" path="drop-diagnostics.json.new" />
     </device-transfer>
 </data-extraction-rules>

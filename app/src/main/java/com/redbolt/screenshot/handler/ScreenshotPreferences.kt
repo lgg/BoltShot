@@ -83,7 +83,7 @@ class ScreenshotPreferences(context: Context) {
             .putLong(KEY_SYSTEM_PREVIEW_DISMISS_DELAY_MS, value.coerceIn(500L, 3_000L))
             .apply()
 
-    fun markSaved(uriKey: String) {
+    fun markSaved(uriKey: String) = synchronized(savedLock) {
         val saved = prefs.getStringSet(KEY_SAVED_URIS, emptySet()).orEmpty().toMutableSet()
         saved.add(uriKey)
         if (saved.size > 200) {
@@ -103,6 +103,7 @@ class ScreenshotPreferences(context: Context) {
     }
 
     companion object {
+        private val savedLock = Any()
         private const val PREFS_NAME = "bolt_screenshot_prefs"
         private const val KEY_MONITOR_ENABLED = "monitor_enabled"
         private const val KEY_INSTANT_PROMPT = "instant_prompt"

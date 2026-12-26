@@ -16,7 +16,7 @@ import android.animation.ValueAnimator
 /** Non-intercepting neutral outline for a potential target; it is never green before verification. */
 class AccessibilityTargetHighlighter(context: Context) : TargetHighlighter {
     private val main = Handler(Looper.getMainLooper())
-    private val app = context.applicationContext
+    private val app = context
     private val windows = app.getSystemService(WindowManager::class.java)
     private var view: OutlineView? = null
     private var animator: ValueAnimator? = null
@@ -32,13 +32,12 @@ class AccessibilityTargetHighlighter(context: Context) : TargetHighlighter {
         }
         if (previousTarget?.let { it.packageName == target.packageName && it.left == target.left && it.top == target.top && it.right == target.right && it.bottom == target.bottom } == true) return
         clear()
-        previousTarget = target
         val outline = OutlineView(app)
         view = outline
         val params = WindowManager.LayoutParams(
             target.right - target.left,
             target.bottom - target.top,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
@@ -49,6 +48,7 @@ class AccessibilityTargetHighlighter(context: Context) : TargetHighlighter {
             y = target.top
         }
         runCatching { windows.addView(outline, params) }.onFailure { view = null; return }
+        previousTarget = target
         animator = ValueAnimator.ofFloat(0.35f, 0.9f).apply {
             duration = 850L
             repeatMode = ValueAnimator.REVERSE

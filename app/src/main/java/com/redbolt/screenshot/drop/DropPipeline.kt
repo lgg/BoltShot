@@ -11,7 +11,7 @@ class DropPipeline(
 ) {
     fun execute(context: Context, request: DropRequest, enabledOrder: List<String>): DropResult {
         if (enabledOrder.isEmpty()) return result(DropOutcome.UNSUPPORTED, "No insertion methods are enabled", "none").also {
-            diagnostics.record(it, request.target?.packageName, false)
+            diagnostics.recordSafely(it, request.target?.packageName, false)
         }
         val ordered = enabledOrder.distinct()
         for ((index, id) in ordered.withIndex()) {
@@ -19,14 +19,14 @@ class DropPipeline(
             if (method == null) {
                 val unsupported = DropResult(DropOutcome.UNSUPPORTED, "Unknown insertion method", id)
                 val fallback = index < ordered.lastIndex
-                diagnostics.record(unsupported, request.target?.packageName, fallback)
+                diagnostics.recordSafely(unsupported, request.target?.packageName, fallback)
                 if (fallback) continue
                 return unsupported
             }
             if (method.requiresTarget && request.target == null) {
                 val unsupported = DropResult(DropOutcome.UNSUPPORTED, "No verified image target was detected", id)
                 val fallback = index < ordered.lastIndex
-                diagnostics.record(unsupported, null, fallback)
+                diagnostics.recordSafely(unsupported, null, fallback)
                 if (fallback) continue
                 return unsupported
             }
@@ -41,7 +41,7 @@ class DropPipeline(
                 ?: checked.copy(elapsedMs = SystemClock.elapsedRealtime() - start)
             val fallback = index < ordered.lastIndex &&
                 (timed.outcome == DropOutcome.FAILED || timed.outcome == DropOutcome.UNSUPPORTED)
-            diagnostics.record(timed, request.target?.packageName, fallback)
+            diagnostics.recordSafely(timed, request.target?.packageName, fallback)
             when (timed.outcome) {
                 DropOutcome.SUCCESS, DropOutcome.UNCERTAIN, DropOutcome.CANCELLED, DropOutcome.COPIED -> return timed
                 DropOutcome.FAILED, DropOutcome.UNSUPPORTED -> if (!fallback) return timed

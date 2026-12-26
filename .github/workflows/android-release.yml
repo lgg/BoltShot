@@ -160,11 +160,13 @@ jobs:
           set -euo pipefail
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "Release $TAG already exists; refusing to overwrite a stable release." >&2; exit 1; fi
           cat > release-notes.md <<EOF
-          BoltShot $TAG adds the on-device floating screenshot stack and configurable Smart Drop workflow.
+          BoltShot $TAG hardens the floating screenshot stack, image transfer and configurable Smart Drop workflow.
 
           - Stable package: \`com.lgg.boltshot\`, version $TAG. This fork installs separately from the upstream \`com.redbolt.screenshot\` app.
           - Signed with BoltShot's dedicated permanent Android release identity. Future stable releases must match its pinned certificate.
           - CI-tested release APK, with no rebuild between validation and publication.
+          - Atomic stack storage and diagnostics, bounded retained URI grace period, duplicate capture prevention, safe custom drag cancellation and serialized insertion.
+          - Legacy Copy & Delete and share flows retain a readable private image URI. Share & Delete requires explicit original deletion confirmation; unsafe global Back preview dismissal is unavailable.
           - Native rejected/cancelled drops can remain uncertain; generic accessibility image-node changes are not proof of an attachment. BoltShot keeps the screenshot and never blindly retries.
           - ChatGPT Android, Telegram Android and Android 15/HyperOS were not device-tested. Automatic verified attachment, the native-to-smart fallback and real-device upgrade tests remain unverified. Clipboard Only is manual, not equivalent to verified attachment.
 

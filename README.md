@@ -19,9 +19,9 @@ A lightweight Android app for **Nothing-style screenshot workflows**. When you t
 
 | Action | Behavior |
 |--------|----------|
-| **Copy & Delete** | Copies the image to clipboard, then deletes the screenshot file |
+| **Copy & Delete** | Copies a private image URI to clipboard, then deletes the gallery original only after a successful copy |
 | **Copy & Save** | Copies to clipboard and keeps the file in your gallery |
-| **Share & Delete** | Opens the share sheet, then deletes the screenshot after you pick a target |
+| **Share & Delete** | Opens the share sheet; after selection, offers explicit confirmation to delete the gallery original |
 | **Share & Save** | Opens the share sheet and keeps the file in your gallery |
 
 The prompt uses a **2×2 grid**: copy actions on one row, share actions on the other. Left = delete variant, right = save variant.
@@ -55,7 +55,7 @@ Open BoltShot and turn on what you need:
 | **Pop-up prompt** | Show the chooser immediately after capture |
 | **Floating prompt** *(recommended)* | Display over other apps — works with Dynamic Island / system UI |
 | **Instant delete** *(optional)* | “All files” access lets delete actions skip Android’s delete confirmation |
-| **Dismiss system preview** *(optional)* | Uses accessibility to auto-hide Android’s corner screenshot preview |
+| **Dismiss system preview** *(optional)* | Unavailable until a preview-specific dismissal can be validated safely |
 | **Screenshot stack** *(default)* | Keeps recent screenshots in a small, expandable floating stack |
 | **Smart Drop target detection** *(optional)* | Uses Android Accessibility only to inspect focus, bounds, password/sensitive flags, and visible image-node counts. It never reads text or sends messages. |
 
@@ -78,9 +78,9 @@ In settings you can adjust:
 - **Test prompt** — preview placement without taking a screenshot
 - **Screenshot stack** — compact floating bubble, persisted position, lazy disk thumbnails and a 1–100 item limit (default 10)
 - **Stack controls** — independently enable the counter, delete button and swipe-up removal; originals are retained unless auto-delete is explicitly enabled
-- **Drop pipeline** — reorder and enable Native Drag, Smart Drop, the unavailable experimental IME method, and manual Clipboard Only. Ambiguous results stop without retrying to avoid duplicate images.
+- **Drop pipeline** — reorder Native Drag, Smart Drop, and manual Clipboard Only; experimental IME is explicitly unavailable. Ambiguous results stop without retrying to avoid duplicate images.
 
-Native drag reports verified attachment only when a new visible image-like accessibility node appears. Android does not distinguish every rejected drag from a cancellation, so those cases are reported as uncertain and the screenshot stays in the stack. Smart Drop requires the optional accessibility service and can only report success when its bounded UI check observes a new image node. Clipboard Only always reports “copied,” never “attached.” ChatGPT and Telegram behavior has not been verified on physical devices; see [Smart Screenshot Drop notes](docs/smart-screenshot-drop.md).
+Native drag uses Android global image URI drag. Android does not distinguish every rejected drag from a cancellation; neither OS acceptance nor a new image-like accessibility node proves that the receiving app attached this screenshot. Smart Drop returns uncertain after an unverified paste, keeps the screenshot and never automatically retries. Clipboard Only always reports “copied,” never “attached.” ChatGPT and Telegram behavior has not been verified on physical devices; see [Smart Screenshot Drop notes](docs/smart-screenshot-drop.md).
 
 Typography: **Doto Rounded SemiBold** for headlines and the floating prompt; **Roboto Mono** for settings body text.
 
@@ -144,7 +144,7 @@ Both fonts are downloaded automatically at build time:
 | `VIBRATE` | Haptic on prompt |
 | `RECEIVE_BOOT_COMPLETED` | Restart monitor after reboot |
 | `USE_FULL_SCREEN_INTENT` | Prompt fallback when overlay is unavailable |
-| Accessibility service | Optional — dismisses the system preview or detects a focused image target for Smart Drop when separately enabled |
+| Accessibility service | Optional — detects a focused editable target for Smart Drop when separately enabled; preview dismissal is unavailable |
 
 ---
 

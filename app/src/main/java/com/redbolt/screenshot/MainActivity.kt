@@ -90,6 +90,7 @@ class MainActivity : ComponentActivity() {
     private var allowStackDelete by mutableStateOf(true)
     private var allowStackSwipeDismiss by mutableStateOf(true)
     private var stackAutoDelete by mutableStateOf(false)
+    private var confirmClearStack by mutableStateOf(false)
     private var stackItemLimit by mutableFloatStateOf(10f)
     private var useCustomTrackingDrag by mutableStateOf(false)
     private var dropMethods by mutableStateOf<List<DropMethodSetting>>(emptyList())
@@ -313,7 +314,7 @@ class MainActivity : ComponentActivity() {
                                 val limit = stackItemLimit.roundToInt()
                                 app.preferences.stackItemLimit = limit
                                 Thread {
-                                    ScreenshotRepository(this@MainActivity).trimToLimit(limit)
+                                    runCatching { ScreenshotRepository(this@MainActivity).trimToLimit(limit) }
                                     runOnUiThread { ScreenshotOverlay.refreshStack() }
                                 }.start()
                             },
@@ -374,6 +375,7 @@ class MainActivity : ComponentActivity() {
                                     else -> R.string.drop_clipboard_subtitle
                                 }),
                                 checked = method.enabled,
+                                available = method.id != DropMethodIds.IME,
                                 canMoveUp = index > 0,
                                 canMoveDown = index < dropMethods.lastIndex,
                                 onToggle = { enabled ->
@@ -410,13 +412,25 @@ class MainActivity : ComponentActivity() {
                         SettingsButton(
                             label = getString(R.string.stack_clear_button),
                             primary = false,
-                            onClick = {
-                                Thread {
-                                    ScreenshotRepository(this@MainActivity).clear()
-                                    runOnUiThread { ScreenshotOverlay.refreshStack() }
-                                }.start()
-                            },
+                            onClick = { confirmClearStack = true },
                         )
+                        if (confirmClearStack) {
+                            androidx.compose.material3.AlertDialog(
+                                onDismissRequest = { confirmClearStack = false },
+                                title = { Text("Clear all stored screenshots?") },
+                                text = { Text("This also invalidates previously copied or shared BoltShot URIs. Gallery originals are not deleted.") },
+                                confirmButton = { androidx.compose.material3.TextButton(onClick = {
+                                    confirmClearStack = false
+                                    if (com.redbolt.screenshot.overlay.StackOperation.acquire()) {
+                                        Thread {
+                                            try { ScreenshotRepository(this@MainActivity).clear() }
+                                            finally { runOnUiThread { com.redbolt.screenshot.overlay.StackOperation.release(); ScreenshotOverlay.refreshStack() } }
+                                        }.start()
+                                    }
+                                }) { Text("Clear") } },
+                                dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmClearStack = false }) { Text("Cancel") } },
+                            )
+                        }
                         Spacer(modifier = Modifier.height(10.dp))
                         SettingsButton(
                             label = getString(R.string.drop_reset_button),
@@ -484,70 +498,14 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                     Spacer(modifier = Modifier.height(16.dp))
-                    SettingRow(
-                        title = getString(R.string.dismiss_preview_title),
-                        subtitle = if (hasAccessibilityDismiss && dismissSystemPreview) {
-                            getString(R.string.dismiss_preview_subtitle_on)
-                        } else {
-                            getString(R.string.dismiss_preview_subtitle_off)
-                        },
-                        checked = dismissSystemPreview,
-                        onCheckedChange = { enabled ->
-                            dismissSystemPreview = enabled
-                            app.preferences.dismissSystemPreview = enabled
-                            if (enabled && !hasAccessibilityDismiss) {
-                                SystemPreviewDismissAccessibilityService.openSettings(this@MainActivity)
-                            }
-                        },
+                    Text(
+                        text = getString(R.string.dismiss_preview_title),
+                        fontFamily = BodyFont, color = colors.textPrimary, fontSize = 11.sp,
                     )
-                    if (dismissSystemPreview && !hasAccessibilityDismiss) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        SettingsButton(
-                            label = getString(R.string.enable_dismiss_preview),
-                            primary = false,
-                            onClick = { SystemPreviewDismissAccessibilityService.openSettings(this@MainActivity) },
-                        )
-                    }
-                    if (dismissSystemPreview && hasAccessibilityDismiss) {
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Text(
-                            text = getString(R.string.dismiss_preview_delay_title),
-                            fontFamily = BodyFont,
-                            color = colors.textPrimary,
-                            fontSize = 11.sp,
-                        )
-                        Text(
-                            text = getString(R.string.dismiss_preview_delay_subtitle),
-                            fontFamily = BodyFont,
-                            color = colors.textMuted,
-                            fontSize = 9.sp,
-                        )
-                        Text(
-                            text = getString(
-                                R.string.detection_delay_value,
-                                systemPreviewDismissDelayMs.roundToInt(),
-                            ),
-                            fontFamily = BodyFont,
-                            color = colors.accent,
-                            fontSize = 10.sp,
-                            modifier = Modifier.padding(top = 6.dp),
-                        )
-                        Slider(
-                            value = systemPreviewDismissDelayMs,
-                            onValueChange = { systemPreviewDismissDelayMs = it },
-                            onValueChangeFinished = {
-                                app.preferences.systemPreviewDismissDelayMs =
-                                    systemPreviewDismissDelayMs.roundToInt().toLong()
-                            },
-                            valueRange = 500f..3_000f,
-                            steps = 4,
-                            colors = SliderDefaults.colors(
-                                thumbColor = colors.textPrimary,
-                                activeTrackColor = colors.accent,
-                                inactiveTrackColor = colors.surface,
-                            ),
-                        )
-                    }
+                    Text(
+                        text = getString(R.string.dismiss_preview_subtitle_off),
+                        fontFamily = BodyFont, color = colors.textMuted, fontSize = 9.sp,
+                    )
                     Spacer(modifier = Modifier.height(16.dp))
                     Text(
                         text = getString(R.string.prompt_position_title),
@@ -703,9 +661,7 @@ class MainActivity : ComponentActivity() {
         hasAccessibilityDismiss = SystemPreviewDismissAccessibilityService.isEnabled(this)
         hasDropAccessibility = DropAccessibilityService.isEnabled(this)
         recentDropDiagnostics = FileDropDiagnostics(this).recentDescriptions()
-        if (monitorEnabled && hasMediaPermission) {
-            ScreenshotMonitorService.start(this)
-        }
+        syncMonitorState()
         ScreenshotActions.completePendingShareDelete(this)
     }
 
@@ -876,6 +832,7 @@ private fun DropMethodSettingRow(
     onToggle: (Boolean) -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
+    available: Boolean = true,
 ) {
     val colors = BoltTheme.colors
     Row(
@@ -892,7 +849,7 @@ private fun DropMethodSettingRow(
                     modifier = Modifier.clickable(enabled = canMoveDown, onClick = onMoveDown).padding(4.dp))
             }
         }
-        Switch(checked = checked, onCheckedChange = onToggle)
+        Switch(checked = checked, onCheckedChange = onToggle, enabled = available)
     }
 }
 

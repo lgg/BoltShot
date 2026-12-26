@@ -11,13 +11,13 @@ class DropSettings(context: Context) {
         val order = prefs.getString(KEY_ORDER, null)?.split(',')?.filter(String::isNotBlank)
             ?.let { saved -> DropMethodIds.DEFAULT_ORDER.sortedBy { saved.indexOf(it).let { i -> if (i < 0) Int.MAX_VALUE else i } } }
             ?: DropMethodIds.DEFAULT_ORDER
-        return order.map { id -> DropMethodSetting(id, prefs.getBoolean("enabled_$id", id != DropMethodIds.IME && id != DropMethodIds.CLIPBOARD)) }
+        return order.map { id -> DropMethodSetting(id, id != DropMethodIds.IME && prefs.getBoolean("enabled_$id", id != DropMethodIds.CLIPBOARD)) }
     }
 
     fun enabledOrder(): List<String> = methods().filter { it.enabled }.map { it.id }
 
     fun setEnabled(id: String, enabled: Boolean) {
-        if (id in DropMethodIds.DEFAULT_ORDER) prefs.edit().putBoolean("enabled_$id", enabled).apply()
+        if (id in DropMethodIds.DEFAULT_ORDER && id != DropMethodIds.IME) prefs.edit().putBoolean("enabled_$id", enabled).apply()
     }
 
     fun setOrder(ids: List<String>) {

@@ -30,13 +30,7 @@ class SystemPreviewDismissAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() = Unit
 
-    private fun scheduleDismiss(delayMs: Long) {
-        handler.removeCallbacksAndMessages(null)
-        handler.postDelayed({
-            performGlobalAction(GLOBAL_ACTION_BACK)
-        }, delayMs)
-    }
-
+    // Intentionally unavailable until a preview-specific, device-validated dismissal exists.
     companion object {
         @Volatile
         private var instance: SystemPreviewDismissAccessibilityService? = null
@@ -60,10 +54,6 @@ class SystemPreviewDismissAccessibilityService : AccessibilityService() {
             )
         }
 
-        fun scheduleIfEnabled(context: Context) {
-            val prefs = ScreenshotPreferences(context)
-            if (!prefs.dismissSystemPreview) return
-            instance?.scheduleDismiss(prefs.systemPreviewDismissDelayMs)
-        }
+        fun scheduleIfEnabled(context: Context) = Unit
     }
 }
