@@ -76,9 +76,12 @@ class OverlayDragDeviceTest {
                 it.contentDescription?.toString() == "Screenshot thumbnail — drag to attach"
             }
             assertEquals("Screenshot should be captured once", 1, seen.get())
-            assertEquals(1, repository.all().size)
+            assertEquals("Parallel capture callbacks must not create duplicates", 1, repository.all().size)
+            // Explicitly enqueue the same URI again; it must not change the stack.
+            instrumentation.runOnMainSync { ScreenshotOverlay.show(context, uri) }
             // Wait for the native image bitmap to decode before injecting input.
             SystemClock.sleep(500)
+            assertEquals("Duplicate capture is idempotent", 1, repository.all().size)
             val target = awaitRect("receiving view") { it.text?.toString() == "DROP TARGET READY" }
             val tx = target.centerX().toFloat()
             val ty = target.bottom - target.height() * 0.18f

@@ -9,7 +9,8 @@ adb shell pm grant com.lgg.boltshot android.permission.POST_NOTIFICATIONS
 adb shell appops set com.lgg.boltshot SYSTEM_ALERT_WINDOW allow
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
-trap 'adb logcat -d -t 1600 > app/build/reports/device-smoke/logcat.txt || true' EXIT
+adb logcat -c
+trap 'adb logcat -d > app/build/reports/device-smoke/logcat.txt || true' EXIT
 adb shell am instrument -w -r -e class com.redbolt.screenshot.overlay.OverlayDragDeviceTest \
   com.lgg.boltshot.test/androidx.test.runner.AndroidJUnitRunner | tee app/build/reports/device-smoke/instrumentation.txt
 grep -F 'OK (1 test)' app/build/reports/device-smoke/instrumentation.txt

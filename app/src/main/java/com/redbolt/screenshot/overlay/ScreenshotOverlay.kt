@@ -50,7 +50,9 @@ object ScreenshotOverlay {
     fun captureStackOnly(context: Context, uri: Uri, maxItems: Int) {
         val repository = ScreenshotRepository(context.applicationContext)
         captureExecutor.execute {
-            runCatching { repository.add(uri, maxItems) }.onSuccess { ScreenshotPreferences(context).markSaved(uri.toString()) }
+            val preferences = ScreenshotPreferences(context)
+            if (preferences.isSaved(uri.toString())) return@execute
+            runCatching { repository.add(uri, maxItems) }.onSuccess { preferences.markSaved(uri.toString()) }
                 .onFailure { Handler(Looper.getMainLooper()).post { Toast.makeText(context, com.redbolt.screenshot.R.string.stack_capture_error, Toast.LENGTH_SHORT).show() } }
         }
     }
@@ -257,6 +259,9 @@ object ScreenshotOverlay {
         preferences: ScreenshotPreferences,
     ) {
         captureExecutor.execute {
+            // Multiple monitor instances or observer callbacks may enqueue the same URI before the
+            // first private copy commits. Deduplicate inside the serialized capture queue.
+            if (preferences.isSaved(uri.toString())) return@execute
             runCatching { repository.add(uri, preferences.stackItemLimit) }
                 .onSuccess {
                     preferences.markSaved(uri.toString())
