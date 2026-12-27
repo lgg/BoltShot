@@ -20,7 +20,9 @@ object ScreenshotPromptLauncher {
     }
 
     fun showTest(context: Context) {
-        present(context.applicationContext, testUri)
+        if (ScreenshotPreferences(context).floatingStackEnabled && Settings.canDrawOverlays(context)) {
+            ScreenshotOverlay.ensureStack(context)
+        } else present(context.applicationContext, testUri)
     }
 
     private fun present(context: Context, uri: Uri) {

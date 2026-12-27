@@ -319,6 +319,38 @@ class DropPipelineTest {
         assertTrue(com.redbolt.screenshot.receiver.shareTargetSelected(intent))
     }
 
+    @Test fun smartClipboardWithoutDispatchIsCopiedAndCannotRetry() {
+        val old = TargetAccessRegistry.active
+        val access = object : TargetAccess {
+            override fun targetAt(x: Float, y: Float) = this@DropPipelineTest.target
+            override fun focusedTarget() = this@DropPipelineTest.target
+            override fun pasteImage(target: DropTarget, uri: Uri, mimeType: String) =
+                PasteAttempt(false, 0, "test.receiver", "test", dispatched = false)
+            override fun currentImageNodeCount(packageName: String): Int? = null
+            override fun lastDragTarget(): DropTarget? = null
+            override fun clearLastDragTarget() = Unit
+        }
+        try {
+            TargetAccessRegistry.active = access
+            val smart = SmartPasteMethod()
+            val fallback = FakeMethod("clipboard", DropOutcome.COPIED)
+            val result = DropPipeline(mapOf(smart.id to smart, fallback.id to fallback),
+                FakeVerifier(DropOutcome.SUCCESS), RecordingDiagnostics())
+                .execute(context, request(), listOf(smart.id, fallback.id))
+            assertEquals(DropOutcome.COPIED, result.outcome)
+            assertEquals(0, fallback.calls)
+        } finally { TargetAccessRegistry.active = old }
+    }
+
+    @Test fun persistentBubblePreferenceDefaultsOnAndCanBeDisabled() {
+        val preferences = com.redbolt.screenshot.handler.ScreenshotPreferences(context)
+        context.getSharedPreferences("bolt_screenshot_prefs", Context.MODE_PRIVATE).edit().remove("stack_always_visible").commit()
+        assertTrue(preferences.alwaysShowStack)
+        preferences.alwaysShowStack = false
+        assertFalse(com.redbolt.screenshot.handler.ScreenshotPreferences(context).alwaysShowStack)
+        preferences.alwaysShowStack = true
+    }
+
     private fun request(target: DropTarget? = this.target) = DropRequest(Uri.parse("content://test/image"), "image/png", target)
 
     private class FakeMethod(override val id: String, private val outcome: DropOutcome) : DropMethod {

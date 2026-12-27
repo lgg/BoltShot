@@ -37,6 +37,13 @@ object ScreenshotOverlay {
     private val captureExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     fun isShowing(): Boolean = composeView != null
+    fun isStackShowing(): Boolean = composeView?.isAttachedToWindow == true && stackRefresh != null
+
+    /** Keep the collapsed stack available before any screenshot is published. */
+    fun ensureStack(context: Context): Boolean {
+        if (!android.provider.Settings.canDrawOverlays(context)) return false
+        return showStack(context.applicationContext, null)
+    }
 
     fun refreshStack() { stackRefresh?.invoke() }
 
@@ -55,12 +62,12 @@ object ScreenshotOverlay {
         } else showClassic(context, uri)
     }
 
-    private fun showStack(context: Context, uri: Uri): Boolean {
+    private fun showStack(context: Context, uri: Uri?): Boolean {
         val appContext = context.applicationContext
         val preferences = ScreenshotPreferences(appContext)
-        if (composeView != null && stackRefresh != null) {
+        if (isStackShowing()) {
             val repository = stackRepository ?: ScreenshotRepository(appContext).also { stackRepository = it }
-            enqueueCapture(appContext, repository, uri, preferences)
+            if (uri != null) enqueueCapture(appContext, repository, uri, preferences)
             return true
         }
         val repository = ScreenshotRepository(appContext)
@@ -116,10 +123,12 @@ object ScreenshotOverlay {
             stackParams = params
             windowManager.addView(view, params)
             view.post {
-                moveStackBy(appContext, 0f, 0f)
-                saveStackPosition(appContext)
+                if (composeView === view) {
+                    moveStackBy(appContext, 0f, 0f)
+                    saveStackPosition(appContext)
+                }
             }
-            enqueueCapture(appContext, repository, uri, preferences)
+            if (uri != null) enqueueCapture(appContext, repository, uri, preferences)
             true
         }.getOrElse {
             hide(appContext)

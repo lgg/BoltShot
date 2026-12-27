@@ -45,6 +45,10 @@ class ScreenshotPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_STACK_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_STACK_ENABLED, value).apply()
 
+    var alwaysShowStack: Boolean
+        get() = prefs.getBoolean(KEY_STACK_ALWAYS_VISIBLE, true)
+        set(value) = prefs.edit().putBoolean(KEY_STACK_ALWAYS_VISIBLE, value).apply()
+
     var showStackCounter: Boolean
         get() = prefs.getBoolean(KEY_STACK_COUNTER, true)
         set(value) = prefs.edit().putBoolean(KEY_STACK_COUNTER, value).apply()
@@ -115,6 +119,7 @@ class ScreenshotPreferences(context: Context) {
         private const val KEY_COPY_ROW_ON_TOP = "copy_row_on_top"
         private const val KEY_DISMISS_SYSTEM_PREVIEW = "dismiss_system_preview"
         private const val KEY_STACK_ENABLED = "floating_stack_enabled"
+        private const val KEY_STACK_ALWAYS_VISIBLE = "stack_always_visible"
         private const val KEY_STACK_COUNTER = "stack_counter_enabled"
         private const val KEY_STACK_DELETE = "stack_delete_enabled"
         private const val KEY_STACK_SWIPE = "stack_swipe_enabled"
