@@ -86,6 +86,7 @@ class MainActivity : ComponentActivity() {
     private var copyRowOnTop by mutableStateOf(true)
     private var dismissSystemPreview by mutableStateOf(false)
     private var floatingStackEnabled by mutableStateOf(true)
+    private var alwaysShowStack by mutableStateOf(true)
     private var showStackCounter by mutableStateOf(true)
     private var allowStackDelete by mutableStateOf(true)
     private var allowStackSwipeDismiss by mutableStateOf(true)
@@ -171,7 +172,7 @@ class MainActivity : ComponentActivity() {
 
                     SettingRow(
                         title = "MONITOR SCREENSHOTS",
-                        subtitle = if (hasMediaPermission) "Running in background" else "Needs photo access",
+                        subtitle = if (hasMediaPermission) "Full photo access granted" else "Allow ALL photos, not selected photos, to detect new screenshots",
                         checked = monitorEnabled && hasMediaPermission,
                         onCheckedChange = { enabled ->
                             if (!hasMediaPermission) {
@@ -289,10 +290,29 @@ class MainActivity : ComponentActivity() {
                         onCheckedChange = {
                             floatingStackEnabled = it
                             app.preferences.floatingStackEnabled = it
-                            if (it) ScreenshotOverlay.refreshStack() else ScreenshotOverlay.hide(this@MainActivity)
+                            if (it) syncMonitorState() else ScreenshotOverlay.hide(this@MainActivity)
                         },
                     )
                     if (floatingStackEnabled) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        SettingRow(
+                            title = getString(R.string.stack_always_title),
+                            subtitle = getString(R.string.stack_always_subtitle),
+                            checked = alwaysShowStack,
+                            onCheckedChange = {
+                                alwaysShowStack = it
+                                app.preferences.alwaysShowStack = it
+                                if (it) syncMonitorState() else ScreenshotOverlay.hide(this@MainActivity)
+                            },
+                        )
+                        SettingsButton(
+                            label = getString(R.string.stack_show_now),
+                            primary = false,
+                            onClick = {
+                                if (!Settings.canDrawOverlays(this@MainActivity)) openOverlaySettings()
+                                else ScreenshotOverlay.ensureStack(this@MainActivity)
+                            },
+                        )
                         Spacer(modifier = Modifier.height(12.dp))
                         SettingRow(
                             title = getString(R.string.smart_drop_accessibility_title),
@@ -676,6 +696,7 @@ class MainActivity : ComponentActivity() {
         copyRowOnTop = app.preferences.copyRowOnTop
         dismissSystemPreview = app.preferences.dismissSystemPreview
         floatingStackEnabled = app.preferences.floatingStackEnabled
+        alwaysShowStack = app.preferences.alwaysShowStack
         showStackCounter = app.preferences.showStackCounter
         allowStackDelete = app.preferences.allowStackDelete
         allowStackSwipeDismiss = app.preferences.allowStackSwipeDismiss
@@ -734,6 +755,9 @@ class MainActivity : ComponentActivity() {
         val permissions = buildList {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 add(Manifest.permission.READ_MEDIA_IMAGES)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    add(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+                }
                 add(Manifest.permission.POST_NOTIFICATIONS)
             } else {
                 add(Manifest.permission.READ_EXTERNAL_STORAGE)

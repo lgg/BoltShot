@@ -19,6 +19,7 @@ class SmartPasteMethod : DropMethod {
         if (!sameTarget(expected, current)) return DropResult(DropOutcome.UNCERTAIN, "Focused target changed during drag", id)
         val attempt = access.pasteImage(current, request.image, request.mimeType)
             ?: return DropResult(DropOutcome.UNSUPPORTED, "Accessibility target service is unavailable", id)
+        if (!attempt.dispatched) return DropResult(DropOutcome.COPIED, "Image copied; paste action unavailable or target changed. Paste manually if desired.", id)
         if (!attempt.accepted) return DropResult(DropOutcome.UNCERTAIN, "Paste was dispatched but Android reported failure; no retry is safe", id)
         DropVerificationState.set(attempt.targetPackage, attempt.imageNodeCountBefore)
         return DropResult(DropOutcome.SUCCESS, "Paste action dispatched; awaiting attachment UI verification", id)

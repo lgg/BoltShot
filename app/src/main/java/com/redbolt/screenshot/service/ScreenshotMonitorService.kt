@@ -26,11 +26,22 @@ class ScreenshotMonitorService : LifecycleService() {
             ScreenshotNotifier.buildMonitorNotification(this),
         )
         detector = ScreenshotDetector(this, ::onScreenshotDetected).also { it.start() }
+        syncStackVisibility()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
+        syncStackVisibility(force = intent?.action == ACTION_SHOW_STACK)
         return Service.START_STICKY
+    }
+
+    private fun syncStackVisibility(force: Boolean = false) {
+        val prefs = ScreenshotPreferences(this)
+        if (!prefs.floatingStackEnabled || !Settings.canDrawOverlays(this)) {
+            if (ScreenshotOverlay.isStackShowing()) ScreenshotOverlay.hide(this)
+            return
+        }
+        if (force || prefs.alwaysShowStack) ScreenshotOverlay.ensureStack(this)
     }
 
     override fun onDestroy() {
@@ -62,8 +73,12 @@ class ScreenshotMonitorService : LifecycleService() {
     }
 
     companion object {
-        fun start(context: Context) {
-            val intent = Intent(context, ScreenshotMonitorService::class.java)
+        const val ACTION_SHOW_STACK = "com.redbolt.screenshot.SHOW_STACK"
+
+        fun start(context: Context, showStack: Boolean = false) {
+            val intent = Intent(context, ScreenshotMonitorService::class.java).apply {
+                if (showStack) action = ACTION_SHOW_STACK
+            }
             val permission = if (android.os.Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_IMAGES else android.Manifest.permission.READ_EXTERNAL_STORAGE
             if (ContextCompat.checkSelfPermission(context, permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
             runCatching { ContextCompat.startForegroundService(context, intent) }

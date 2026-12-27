@@ -147,12 +147,24 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
                 val selectionStart = fresh.textSelectionStart
                 val selectionEnd = fresh.textSelectionEnd
                 if (selectionStart < 0 || selectionEnd < 0 || selectionStart != selectionEnd) return@onServiceThread null
-                if (fresh.actionList.none { it.id == AccessibilityNodeInfo.ACTION_PASTE }) return@onServiceThread null
                 val before = countImageNodes(root, 0, newScanBudget())
                 val clipboard = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager ?: return@onServiceThread null
                 val label = "BoltShot-${java.util.UUID.randomUUID()}"
                 com.redbolt.screenshot.drop.ScreenshotRepository(this).protectUri(uri)
                 clipboard.setPrimaryClip(ClipData.newUri(contentResolver, label, uri))
+                // Android widgets may expose ACTION_PASTE only after clipboard content exists.
+                // Re-read the same node following the clipboard change; never paste into a new/selected field.
+                val refreshedBounds = Rect()
+                val valid = fresh.refresh() && fresh.isVisibleToUser && fresh.isFocused && fresh.isEditable &&
+                    fresh.isEnabled && !fresh.isPassword && !isSensitive(fresh) &&
+                    fresh.textSelectionStart >= 0 && fresh.textSelectionStart == fresh.textSelectionEnd &&
+                    (target.viewId == null || target.viewId == fresh.viewIdResourceName) &&
+                    fresh.windowId == target.windowId && fresh.packageName?.toString() == target.packageName
+                if (valid) fresh.getBoundsInScreen(refreshedBounds)
+                if (!valid || refreshedBounds != Rect(target.left, target.top, target.right, target.bottom) ||
+                    fresh.actionList.none { it.id == AccessibilityNodeInfo.ACTION_PASTE }) {
+                    return@onServiceThread PasteAttempt(false, before, target.packageName.orEmpty(), label, dispatched = false)
+                }
                 val accepted = fresh.performAction(AccessibilityNodeInfo.ACTION_PASTE)
                 PasteAttempt(accepted, before, target.packageName.orEmpty(), label)
             } finally { if (fresh !== root) fresh.recycle() }

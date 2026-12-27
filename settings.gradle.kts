@@ -24,4 +24,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "BoltShot"
 
-include(":app")
+include(":app", ":drop-test-receiver")

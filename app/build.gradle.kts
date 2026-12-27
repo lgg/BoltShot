@@ -13,8 +13,8 @@ android {
     applicationId = "com.lgg.boltshot"
     minSdk = 26
     targetSdk = 36
-    versionCode = 27
-    versionName = "1.6.1"
+    versionCode = 28
+    versionName = "1.6.2"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
@@ -60,6 +60,8 @@ dependencies {
   implementation(libs.androidx.lifecycle.service)
   testImplementation(libs.junit)
   testImplementation(libs.robolectric)
+  androidTestImplementation("androidx.test:runner:1.6.2")
+  androidTestImplementation("androidx.test.ext:junit:1.2.1")
   debugImplementation(libs.androidx.compose.ui.tooling)
 }
 

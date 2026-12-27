@@ -44,11 +44,15 @@ object ScreenshotNotifier {
 
     fun buildMonitorNotification(context: Context): Notification {
         ensureChannels(context)
+        val showStack = PendingIntent.getService(context, 1002, Intent(context, com.redbolt.screenshot.service.ScreenshotMonitorService::class.java).apply {
+            action = com.redbolt.screenshot.service.ScreenshotMonitorService.ACTION_SHOW_STACK
+        }, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(context, CHANNEL_MONITOR)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(context.getString(R.string.monitor_notification_title))
             .setContentText(context.getString(R.string.monitor_notification_text))
             .setOngoing(true)
+            .addAction(0, context.getString(R.string.stack_show_now), showStack)
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .build()

@@ -12,7 +12,7 @@ A lightweight Android app for **Nothing-style screenshot workflows**. When you t
 
 1. Runs a small foreground monitor while enabled.
 2. Detects new screenshots via MediaStore.
-3. Shows a floating overlay prompt (or activity/notification fallback).
+3. Keeps a compact floating BoltShot bubble available by default; tap it to see recent screenshots. The classic prompt is also available.
 4. You pick an action — dismiss leaves the screenshot in your gallery.
 
 ### Actions
@@ -57,9 +57,10 @@ Open BoltShot and turn on what you need:
 | **Instant delete** *(optional)* | “All files” access lets delete actions skip Android’s delete confirmation |
 | **Dismiss system preview** *(optional)* | Unavailable until a preview-specific dismissal can be validated safely |
 | **Screenshot stack** *(default)* | Keeps recent screenshots in a small, expandable floating stack |
+| **Always show stack** *(default)* | Keep the collapsed bubble available while monitoring, even before a capture. Turn off to show it only after a screenshot. |
 | **Smart Drop target detection** *(optional)* | Uses Android Accessibility only to inspect focus, bounds, password/sensitive flags, and visible image-node counts. It never reads text or sends messages. |
 
-**Notifications** may be requested so the monitor can run in the background and as a fallback if the overlay cannot show.
+**Notifications** may be requested so the monitor can run in the background and as a fallback if the overlay cannot show. Use **Show stack now** in settings or the monitor notification to open the bubble manually. Grant access to **all photos**, not just selected photos on Android 14+. BoltShot detects published, readable MediaStore screenshots; it cannot intercept every OEM screenshot shortcut or read another app's unpublished screenshot. Some system windows and apps intentionally suppress overlays.
 
 After a reboot, the monitor restarts automatically if it was enabled.
 
@@ -76,11 +77,11 @@ In settings you can adjust:
 - **Tap outside to dismiss**
 - **Detection delay** — increase if the prompt appears before the screenshot finishes saving
 - **Test prompt** — preview placement without taking a screenshot
-- **Screenshot stack** — compact floating bubble, persisted position, lazy disk thumbnails and a 1–100 item limit (default 10)
+- **Screenshot stack** — always-visible collapsed bubble (or capture-only), persisted position, lazy disk thumbnails and a 1–100 item limit (default 10)
 - **Stack controls** — independently enable the counter, delete button and swipe-up removal; originals are retained unless auto-delete is explicitly enabled
 - **Drop pipeline** — reorder Native Drag, Smart Drop, and manual Clipboard Only; experimental IME is explicitly unavailable. Ambiguous results stop without retrying to avoid duplicate images.
 
-Native drag uses Android global image URI drag. Android does not distinguish every rejected drag from a cancellation; neither OS acceptance nor a new image-like accessibility node proves that the receiving app attached this screenshot. Smart Drop returns uncertain after an unverified paste, keeps the screenshot and never automatically retries. Clipboard Only always reports “copied,” never “attached.” ChatGPT and Telegram behavior has not been verified on physical devices; see [Smart Screenshot Drop notes](docs/smart-screenshot-drop.md).
+**How to drag:** expand the bubble, then touch and move directly on a screenshot's image (or hold it briefly and move). Release over a destination supporting images. The buttons below the image are separate: COPY, INSERT, and optional remove; scroll using the control strip or arrow controls. Focus an editable field first if using the optional tracked Smart Drop. Native drag uses Android global image URI drag. Android does not distinguish every rejected drag from a cancellation; neither OS acceptance nor a new image-like accessibility node proves that the receiving app attached this screenshot. Smart Drop returns uncertain after an unverified paste, keeps the screenshot and never automatically retries. Clipboard Only always reports “copied,” never “attached.” ChatGPT and Telegram behavior has not been verified on physical devices; see [Smart Screenshot Drop notes](docs/smart-screenshot-drop.md).
 
 Typography: **Doto Rounded SemiBold** for headlines and the floating prompt; **Roboto Mono** for settings body text.
 
@@ -109,7 +110,7 @@ The foreground service shows a persistent notification while monitoring is on so
 ### Commands
 
 ```bash
-git clone https://github.com/Red-Bolt-Design/BoltShot.git
+git clone https://github.com/lgg/BoltShot.git
 cd BoltShot
 ./gradlew assembleDebug
 ```
@@ -135,7 +136,8 @@ Both fonts are downloaded automatically at build time:
 
 | Permission | Purpose |
 |------------|---------|
-| `READ_MEDIA_IMAGES` | Detect new screenshots (Android 13+) |
+| `READ_MEDIA_IMAGES` | Detect new screenshots (Android 13+); allow all photos for continuous monitoring |
+| `READ_MEDIA_VISUAL_USER_SELECTED` | Detect and explain limited photo access (Android 14+) |
 | `READ_EXTERNAL_STORAGE` | Detect screenshots on older Android versions |
 | `SYSTEM_ALERT_WINDOW` | Floating overlay prompt |
 | `POST_NOTIFICATIONS` | Monitor notification and prompt fallback |

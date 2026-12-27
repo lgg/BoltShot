@@ -28,7 +28,7 @@ data class DropTarget(
 )
 
 data class DropRequest(val image: Uri, val mimeType: String, val target: DropTarget?)
-data class PasteAttempt(val accepted: Boolean, val imageNodeCountBefore: Int, val targetPackage: String, val clipboardLabel: String)
+data class PasteAttempt(val accepted: Boolean, val imageNodeCountBefore: Int, val targetPackage: String, val clipboardLabel: String, val dispatched: Boolean = true)
 
 /** Target implementations can be replaced without coupling them to the stack UI. */
 interface TargetDetector {

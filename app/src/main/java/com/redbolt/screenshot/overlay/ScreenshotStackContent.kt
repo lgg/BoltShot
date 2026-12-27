@@ -1,80 +1,46 @@
 package com.redbolt.screenshot.overlay
 
 import android.content.Context
-import android.view.View
+import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.layout.onGloballyPositioned
-import android.os.Handler
-import android.os.Looper
-import android.os.SystemClock
-import com.redbolt.screenshot.drop.DropDiagnostics
-import com.redbolt.screenshot.drop.DropPipeline
-import com.redbolt.screenshot.drop.DropPipelineProvider
-import com.redbolt.screenshot.drop.DropRequest
-import com.redbolt.screenshot.drop.DropSettings
-import com.redbolt.screenshot.drop.FileDropDiagnostics
-import com.redbolt.screenshot.drop.DropOutcome
-import com.redbolt.screenshot.drop.DropResult
-import com.redbolt.screenshot.drop.DropVerificationState
-import com.redbolt.screenshot.drop.DropMethodIds
-import com.redbolt.screenshot.drop.CustomTrackingDragController
-import com.redbolt.screenshot.drop.NativeImageDragController
-import com.redbolt.screenshot.drop.ScreenshotItem
-import com.redbolt.screenshot.drop.ScreenshotRepository
-import com.redbolt.screenshot.drop.TargetAccessRegistry
-import com.redbolt.screenshot.drop.RegisteredTargetDetector
-import com.redbolt.screenshot.drop.TargetHighlighterRegistry
-import com.redbolt.screenshot.drop.TargetHighlighter
+import androidx.compose.ui.viewinterop.AndroidView
+import com.redbolt.screenshot.R
+import com.redbolt.screenshot.drop.*
 import com.redbolt.screenshot.handler.ScreenshotPreferences
 import com.redbolt.screenshot.ui.theme.BoltTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import androidx.compose.runtime.produceState
-import androidx.compose.runtime.DisposableEffect
-import com.redbolt.screenshot.drop.recordSafely
 
 @Composable
 fun ScreenshotStackContent(
@@ -86,17 +52,20 @@ fun ScreenshotStackContent(
     onItemsChanged: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    @Suppress("UNUSED_VARIABLE")
-    val observedRefreshVersion = refreshVersion
     val colors = BoltTheme.colors
-    val view = LocalView.current
     val expandedWidth = (LocalConfiguration.current.screenWidthDp - 16).coerceIn(160, 360).dp
     var expanded by remember { mutableStateOf(false) }
-    var dragStatus by remember { mutableStateOf(context.getString(com.redbolt.screenshot.R.string.stack_drag_hint)) }
+    var dragStatus by remember { mutableStateOf(context.getString(R.string.stack_drag_hint)) }
     val dragController = remember { NativeImageDragController() }
     val dropSettings = remember { DropSettings(context) }
     val diagnostics = remember { FileDropDiagnostics(context) }
     val highlighter = remember { TargetHighlighterRegistry.create(context) }
+    val listState = rememberLazyListState()
+    val scrollScope = rememberCoroutineScope()
+    val newestFirst = remember(items) { items.asReversed() }
+    LaunchedEffect(newestFirst.firstOrNull()?.id) {
+        if (newestFirst.isNotEmpty() && !StackOperation.busy()) listState.scrollToItem(0)
+    }
     DisposableEffect(Unit) {
         onDispose { dragController.cancel(); highlighter.clear() }
     }
@@ -114,77 +83,79 @@ fun ScreenshotStackContent(
         shadowElevation = 14.dp,
     ) {
         Column(Modifier.padding(if (expanded) 12.dp else 8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .clickable { expanded = !expanded },
+                        .semantics { contentDescription = "BoltShot stack bubble" }
+                        .clickable { if (!StackOperation.busy()) expanded = !expanded },
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(Modifier.size(36.dp).clip(CircleShape).background(colors.accent), contentAlignment = Alignment.Center) {
                         Text("B", color = colors.background, fontWeight = FontWeight.Black, fontSize = 18.sp)
                     }
                     if (!expanded && preferences.showStackCounter) {
-                        Text("${items.size}", color = colors.textPrimary, fontSize = 8.sp,
+                        Text("${items.size}", color = colors.textPrimary, fontSize = 10.sp,
                             modifier = Modifier.align(Alignment.BottomEnd).clip(CircleShape)
                                 .background(colors.surface).padding(horizontal = 4.dp, vertical = 2.dp))
                     }
                 }
                 if (expanded) {
-                    Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).pointerInput(Unit) {
+                    Box(Modifier.sizeIn(minWidth = 42.dp, minHeight = 48.dp).pointerInput(Unit) {
                         detectDragGestures(
                             onDragEnd = { ScreenshotOverlay.saveStackPosition(context) },
                             onDrag = { change, amount ->
                                 change.consume()
-                                ScreenshotOverlay.moveStackBy(context, amount.x, amount.y)
+                                if (!StackOperation.busy()) ScreenshotOverlay.moveStackBy(context, amount.x, amount.y)
                             },
                         )
                     }, contentAlignment = Alignment.Center) {
                         Text("⠿", color = colors.textMuted, fontSize = 18.sp)
                     }
-                    Spacer(Modifier.width(4.dp))
                     Column(Modifier.weight(1f)) {
                         Text("STACK", color = colors.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        if (preferences.showStackCounter) {
-                            Text("${items.size} / ${preferences.stackItemLimit}", color = colors.textMuted, fontSize = 10.sp)
-                        }
+                        if (preferences.showStackCounter) Text("${items.size} / ${preferences.stackItemLimit}", color = colors.textMuted, fontSize = 10.sp)
                     }
-                    Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clickable { expanded = false }, contentAlignment = Alignment.Center) {
-                        Text("⌄", color = colors.textPrimary, fontSize = 20.sp)
-                    }
-                    Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clickable(onClick = onDismiss), contentAlignment = Alignment.Center) {
-                        Text("×", color = colors.textMuted, fontSize = 20.sp)
+                    Box(Modifier.sizeIn(minWidth = 40.dp, minHeight = 48.dp).clickable {
+                        if (!StackOperation.busy()) expanded = false
+                    }, contentAlignment = Alignment.Center) { Text("⌄", color = colors.textPrimary, fontSize = 20.sp) }
+                    if (!preferences.alwaysShowStack) {
+                        Box(Modifier.sizeIn(minWidth = 40.dp, minHeight = 48.dp).clickable {
+                            if (!StackOperation.busy()) onDismiss()
+                        }, contentAlignment = Alignment.Center) { Text("×", color = colors.textMuted, fontSize = 20.sp) }
                     }
                 }
             }
             AnimatedVisibility(visible = expanded) {
                 Column {
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     if (items.isEmpty()) {
-                        Text(context.getString(com.redbolt.screenshot.R.string.stack_empty), color = colors.textMuted, fontSize = 11.sp)
+                        Text(context.getString(R.string.stack_empty), color = colors.textMuted, fontSize = 11.sp)
                     } else {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(items, key = ScreenshotItem::id) { item ->
-                                ScreenshotThumbnail(
-                                    item = item,
-                                    context = context,
-                                    repository = repository,
-                                    preferences = preferences,
-                                    view = view,
-                                    dragController = dragController,
-                                    dropSettings = dropSettings,
-                                    diagnostics = diagnostics,
-                                    highlighter = highlighter,
-                                    onStatus = { dragStatus = it },
-                                    onChanged = onItemsChanged,
-                                )
+                        LazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(newestFirst, key = ScreenshotItem::id) { item ->
+                                ScreenshotThumbnail(item, context, repository, preferences, dragController, dropSettings,
+                                    diagnostics, highlighter, { dragStatus = it }, onItemsChanged, refreshVersion)
+                            }
+                        }
+                        if (items.size > 2) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("‹ Previous", color = colors.textMuted, fontSize = 11.sp,
+                                    modifier = Modifier.clickable {
+                                        if (!StackOperation.busy()) scrollScope.launch {
+                                            listState.animateScrollToItem((listState.firstVisibleItemIndex - 1).coerceAtLeast(0))
+                                        }
+                                    }.padding(8.dp))
+                                Text("Next ›", color = colors.textMuted, fontSize = 11.sp,
+                                    modifier = Modifier.clickable {
+                                        if (!StackOperation.busy()) scrollScope.launch {
+                                            listState.animateScrollToItem((listState.firstVisibleItemIndex + 1).coerceAtMost(items.lastIndex))
+                                        }
+                                    }.padding(8.dp))
                             }
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Text(dragStatus, color = colors.textMuted, fontSize = 9.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Text(dragStatus, color = colors.textMuted, fontSize = 10.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -197,26 +168,37 @@ private fun ScreenshotThumbnail(
     context: Context,
     repository: ScreenshotRepository,
     preferences: ScreenshotPreferences,
-    view: View,
     dragController: NativeImageDragController,
     dropSettings: DropSettings,
     diagnostics: DropDiagnostics,
     highlighter: TargetHighlighter,
     onStatus: (String) -> Unit,
     onChanged: () -> Unit,
+    refreshVersion: Int,
 ) {
     val colors = BoltTheme.colors
-    var dragY by remember(item.id) { mutableFloatStateOf(0f) }
-    var swiped by remember(item.id) { mutableStateOf(false) }
-    var coordinates by remember(item.id) { mutableStateOf<LayoutCoordinates?>(null) }
+    val view = LocalView.current
     val customDragController = remember(item.id) { CustomTrackingDragController(RegisteredTargetDetector, highlighter) }
-    var ownsGesture by remember(item.id) { mutableStateOf(false) }
-    DisposableEffect(item.id) {
-        onDispose { if (ownsGesture) { customDragController.cancel(); StackOperation.release() } }
+    val ghost = remember(item.id) { TrackedDragPreview(context) }
+    var ownsTracking by remember(item.id) { mutableStateOf(false) }
+    val bitmap by produceState<Bitmap?>(null, item.thumbnailPath) {
+        value = withContext(Dispatchers.IO) { runCatching { repository.thumbnail(item) }.getOrNull() }
     }
     fun removeItem(deleteOriginal: Boolean = false) {
         runCatching { repository.remove(item.id, deleteOriginal) }.onSuccess { onChanged() }
             .onFailure { onStatus("Screenshot index could not be updated; image kept") }
+    }
+    fun cancelTracking() {
+        if (!ownsTracking) return
+        ownsTracking = false
+        customDragController.cancel()
+        ghost.clear()
+        StackOperation.release()
+        diagnostics.recordSafely(DropResult(DropOutcome.CANCELLED, "Tracked gesture cancelled", "custom"), null, false)
+        onStatus("Drag cancelled. Screenshot kept.")
+    }
+    DisposableEffect(item.id) {
+        onDispose { cancelTracking(); ghost.clear() }
     }
     fun runRequest(request: DropRequest) {
         val order = dropSettings.enabledOrder()
@@ -234,175 +216,147 @@ private fun ScreenshotThumbnail(
             }
         }.start()
     }
-    val bitmap by produceState<android.graphics.Bitmap?>(initialValue = null, key1 = item.thumbnailPath) {
-        value = withContext(Dispatchers.IO) { runCatching { repository.thumbnail(item) }.getOrNull() }
-    }
-    Box(
-        modifier = Modifier
-            .width(112.dp)
-            .height(126.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(colors.background.copy(alpha = 0.72f))
-            .onGloballyPositioned { coordinates = it }
-            .pointerInput(item.id, preferences.allowStackSwipeDismiss) {
-                if (preferences.allowStackSwipeDismiss) {
-                    detectVerticalDragGestures(
-                        onVerticalDrag = { change, amount ->
-                            dragY += amount
-                            if (dragY < -76f * view.resources.displayMetrics.density && !swiped && !StackOperation.busy()) {
-                                swiped = true
-                                change.consume()
-                                removeItem()
-                            }
-                        },
-                        onDragEnd = { dragY = 0f; swiped = false },
-                        onDragCancel = { dragY = 0f; swiped = false },
-                    )
+    fun startGesture(source: ThumbnailDragView, x: Float, y: Float): ThumbnailDragView.Mode {
+        if (bitmap == null) {
+            onStatus("Image is still loading or unavailable. Try again.")
+            return ThumbnailDragView.Mode.NONE
+        }
+        if (!StackOperation.acquire()) {
+            onStatus("Another insertion is in progress.")
+            return ThumbnailDragView.Mode.NONE
+        }
+        val uri = runCatching { item.contentUri(context).also { repository.protectUri(it) } }.getOrElse {
+            StackOperation.release()
+            onStatus("Screenshot unavailable; drag cancelled.")
+            return ThumbnailDragView.Mode.NONE
+        }
+        val order = dropSettings.enabledOrder()
+        if (!preferences.useCustomTrackingDrag && DropMethodIds.NATIVE in order) {
+            val startedAt = SystemClock.elapsedRealtime()
+            val started = runCatching {
+                dragController.start(source, uri, item.mimeType, bitmap) { accepted ->
+                    handleNativeDragResult(context, item, repository, preferences, accepted, startedAt, onStatus, onChanged)
                 }
+            }.getOrElse {
+                StackOperation.release()
+                diagnostics.recordSafely(DropResult(DropOutcome.UNCERTAIN, "Native drag start raised an error", DropMethodIds.NATIVE), null, false)
+                onStatus("Native drag start failed. Screenshot kept; try again.")
+                return ThumbnailDragView.Mode.NONE
             }
-            .pointerInput(item.id, item.mimeType, preferences.useCustomTrackingDrag, bitmap) {
-                if (preferences.useCustomTrackingDrag) {
-                    detectDragGesturesAfterLongPress(
-                        onDragStart = { position ->
-                            if (StackOperation.acquire()) {
-                                ownsGesture = true
-                                runCatching {
-                                    val uri = item.contentUri(context)
-                                    repository.protectUri(uri)
-                                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                                    customDragController.begin(uri, item.mimeType)
-                                    coordinates?.toScreenCoordinates(view, position)?.let { customDragController.move(it.x, it.y) }
-                                }.onFailure {
-                                    ownsGesture = false
-                                    StackOperation.release()
-                                    onStatus("Screenshot unavailable; drag cancelled")
-                                }
-                            }
-                        },
-                        onDrag = { change, _ ->
-                            if (ownsGesture) coordinates?.toScreenCoordinates(view, change.position)?.let { customDragController.move(it.x, it.y) }
-                            change.consume()
-                        },
-                        onDragEnd = {
-                            if (ownsGesture) {
-                                ownsGesture = false
-                                val request = runCatching { customDragController.takeRequest() }.getOrNull()
-                                if (request == null) {
-                                    customDragController.cancel()
-                                    StackOperation.release()
-                                    diagnostics.recordSafely(DropResult(DropOutcome.CANCELLED, "No target at release", "custom"), null, false)
-                                    onStatus("No editable target at release; screenshot kept.")
-                                } else runRequest(request)
-                            }
-                        },
-                        onDragCancel = {
-                            if (ownsGesture) {
-                                ownsGesture = false
-                                customDragController.cancel()
-                                StackOperation.release()
-                                diagnostics.recordSafely(DropResult(DropOutcome.CANCELLED, "Custom drag cancelled", "custom"), null, false)
-                                onStatus("Custom drag cancelled. Screenshot kept.")
-                            }
-                        },
-                    )
-                } else {
-                    detectTapGestures(onLongPress = {
-                        if (DropMethodIds.NATIVE !in dropSettings.enabledOrder()) {
-                            onStatus("Native image drag is disabled in Drop Pipeline settings")
-                            return@detectTapGestures
-                        }
-                        if (!StackOperation.acquire()) return@detectTapGestures
-                        val uri = runCatching { item.contentUri(context).also { repository.protectUri(it) } }.getOrElse {
-                            StackOperation.release()
-                            onStatus("Screenshot unavailable; drag cancelled")
-                            return@detectTapGestures
-                        }
-                        val dragStartedAt = SystemClock.elapsedRealtime()
-                        val started = dragController.start(view, uri, item.mimeType, bitmap) { accepted ->
-                            handleNativeDragResult(context, item, repository, preferences, accepted, dragStartedAt, onStatus, onChanged)
-                        }
-                        if (!started) {
-                            StackOperation.release()
-                            diagnostics.recordSafely(DropResult(DropOutcome.UNSUPPORTED, "Native drag could not be started", DropMethodIds.NATIVE,
-                                SystemClock.elapsedRealtime() - dragStartedAt), null, false)
-                            onStatus("Native image drag is unavailable on this Android version")
-                        }
-                    })
-                }
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        if (bitmap != null) {
-            Image(bitmap = bitmap!!.asImageBitmap(), contentDescription = "Screenshot thumbnail", modifier = Modifier.fillMaxWidth().height(126.dp))
-        } else {
-            Text("Image unavailable", color = colors.textMuted, fontSize = 9.sp, modifier = Modifier.padding(8.dp))
+            if (started) {
+                onStatus("Native image drag started. Release over the destination.")
+                return ThumbnailDragView.Mode.NATIVE
+            }
+            diagnostics.recordSafely(DropResult(DropOutcome.UNSUPPORTED, "Android did not start native drag", DropMethodIds.NATIVE,
+                SystemClock.elapsedRealtime() - startedAt), null, DropMethodIds.SMART in order && TargetAccessRegistry.active != null)
         }
-        if (preferences.allowStackDelete) {
-            Box(
-                modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(44.dp)
-                    .clip(CircleShape).background(colors.background.copy(alpha = 0.82f))
-                                .clickable { if (!StackOperation.busy()) removeItem() },
-                contentAlignment = Alignment.Center,
-            ) { Text("×", color = colors.textPrimary, fontSize = 17.sp) }
+        // Fallback is allowed only before native drag has actually started.
+        if (DropMethodIds.SMART in order && TargetAccessRegistry.active != null) {
+            ownsTracking = true
+            runCatching {
+                customDragController.begin(uri, item.mimeType)
+                customDragController.move(x, y)
+                ghost.show(bitmap, x, y)
+                source.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            }.onFailure { cancelTracking(); return ThumbnailDragView.Mode.NONE }
+            onStatus("Tracked drag: release over a focused editable field.")
+            return ThumbnailDragView.Mode.TRACKED
         }
-        Box(
-            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(44.dp)
-                .background(colors.background.copy(alpha = 0.88f)).clickable {
-                    if (!StackOperation.acquire()) return@clickable
-                    val copyStartedAt = SystemClock.elapsedRealtime()
-                    try {
-                        val uri = item.contentUri(context)
-                        repository.protectUri(uri)
-                        val result = com.redbolt.screenshot.drop.ClipboardOnlyMethod().execute(context, DropRequest(uri, item.mimeType, null))
-                        diagnostics.recordSafely(result.copy(elapsedMs = SystemClock.elapsedRealtime() - copyStartedAt), null, false)
-                        onStatus(if (result.outcome == DropOutcome.COPIED) context.getString(com.redbolt.screenshot.R.string.stack_copied) else result.reason)
-                    } catch (_: Exception) {
-                        diagnostics.recordSafely(DropResult(DropOutcome.UNCERTAIN, "Clipboard operation failed", DropMethodIds.CLIPBOARD), null, false)
-                        onStatus("Clipboard operation failed; screenshot kept")
-                    } finally { StackOperation.release() }
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(context.getString(com.redbolt.screenshot.R.string.stack_copy), color = colors.textPrimary,
-                fontSize = 8.sp, fontWeight = FontWeight.Bold)
-        }
-        Box(
-            modifier = Modifier.align(Alignment.TopStart).padding(4.dp)
-                .sizeIn(minWidth = 48.dp, minHeight = 44.dp)
-                .clip(RoundedCornerShape(8.dp)).background(colors.accent)
-                .clickable {
-                    if (!StackOperation.acquire()) return@clickable
-                    try {
-                        val target = TargetAccessRegistry.active?.focusedTarget()
-                        if (target != null) highlighter.highlight(target)
-                        val uri = item.contentUri(context)
-                        repository.protectUri(uri)
-                        if (target == null) {
-                            StackOperation.release()
-                            onStatus("Focus an editable target before choosing INSERT. Use COPY for manual paste.")
-                        } else runRequest(DropRequest(uri, item.mimeType, target))
-                    } catch (_: Exception) {
-                        highlighter.clear()
-                        StackOperation.release()
-                        onStatus("Screenshot or target unavailable; image kept")
-                    }
-                }.padding(horizontal = 8.dp),
-            contentAlignment = Alignment.Center,
-        ) { Text("INSERT", color = colors.background, fontSize = 8.sp, fontWeight = FontWeight.Bold) }
+        StackOperation.release()
+        onStatus(if (DropMethodIds.NATIVE !in order && DropMethodIds.SMART !in order)
+            "Enable Native Drag or Smart Drop in settings."
+        else "Native drag unavailable. Enable Smart Drop accessibility for tracked insertion, or use COPY.")
+        return ThumbnailDragView.Mode.NONE
     }
-}
 
-private fun LayoutCoordinates.toScreenCoordinates(host: View, local: Offset): Offset {
-    if (!isAttached) return Offset.Unspecified
-    val window = localToWindow(local)
-    val windowLocation = IntArray(2)
-    val screenLocation = IntArray(2)
-    host.getLocationInWindow(windowLocation)
-    host.getLocationOnScreen(screenLocation)
-    return Offset(
-        window.x + screenLocation[0] - windowLocation[0],
-        window.y + screenLocation[1] - windowLocation[1],
-    )
+    Column(Modifier.width(136.dp).clip(RoundedCornerShape(14.dp)).background(colors.background.copy(alpha = 0.72f))) {
+        // Buttons never cover the actual drag hit area. Native View touch handling owns the pointer.
+        AndroidView(
+            factory = { ThumbnailDragView(it) },
+            update = { thumbnail ->
+                thumbnail.setImageBitmap(bitmap)
+                thumbnail.startGesture = ::startGesture
+                thumbnail.tapHint = { onStatus(context.getString(R.string.stack_drag_hint)) }
+                thumbnail.moveTracked = { x, y ->
+                    if (ownsTracking) {
+                        customDragController.move(x, y)
+                        ghost.move(x, y)
+                    }
+                }
+                thumbnail.finishTracked = { x, y ->
+                    if (ownsTracking) {
+                        customDragController.move(x, y)
+                        ownsTracking = false
+                        ghost.clear()
+                        val request = runCatching { customDragController.takeRequest() }.getOrNull()
+                        if (request == null) {
+                            customDragController.cancel()
+                            StackOperation.release()
+                            diagnostics.recordSafely(DropResult(DropOutcome.CANCELLED, "No target at release", "custom"), null, false)
+                            onStatus("No focused editable target at release. Screenshot kept.")
+                        } else runRequest(request)
+                    }
+                }
+                thumbnail.cancelTracked = ::cancelTracking
+            },
+            modifier = Modifier.fillMaxWidth().height(100.dp),
+        )
+        var swipeDistance by remember(item.id) { mutableFloatStateOf(0f) }
+        Row(
+            Modifier.fillMaxWidth().height(48.dp)
+                .pointerInput(item.id, preferences.allowStackSwipeDismiss, refreshVersion) {
+                    if (preferences.allowStackSwipeDismiss) {
+                        detectVerticalDragGestures(
+                            onDragStart = { swipeDistance = 0f },
+                            onVerticalDrag = { change, amount -> change.consume(); swipeDistance += amount },
+                            onDragEnd = {
+                                if (swipeDistance < -76f * view.resources.displayMetrics.density && !StackOperation.busy()) removeItem()
+                                swipeDistance = 0f
+                            },
+                            onDragCancel = { swipeDistance = 0f },
+                        )
+                    }
+                },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.weight(1f).fillMaxHeight().clickable {
+                if (!StackOperation.acquire()) return@clickable
+                val at = SystemClock.elapsedRealtime()
+                try {
+                    val uri = item.contentUri(context)
+                    repository.protectUri(uri)
+                    val result = ClipboardOnlyMethod().execute(context, DropRequest(uri, item.mimeType, null))
+                    diagnostics.recordSafely(result.copy(elapsedMs = SystemClock.elapsedRealtime() - at), null, false)
+                    onStatus(if (result.outcome == DropOutcome.COPIED) context.getString(R.string.stack_copied) else result.reason)
+                } catch (_: Exception) {
+                    diagnostics.recordSafely(DropResult(DropOutcome.UNCERTAIN, "Clipboard operation failed", DropMethodIds.CLIPBOARD), null, false)
+                    onStatus("Clipboard operation failed; screenshot kept.")
+                } finally { StackOperation.release() }
+            }, contentAlignment = Alignment.Center) { Text("COPY", color = colors.textPrimary, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+            Box(Modifier.weight(1f).fillMaxHeight().clickable {
+                if (!StackOperation.acquire()) return@clickable
+                try {
+                    val target = TargetAccessRegistry.active?.focusedTarget()
+                    val uri = item.contentUri(context)
+                    repository.protectUri(uri)
+                    if (target == null) {
+                        StackOperation.release()
+                        onStatus("Focus an editable target before INSERT. Use COPY for manual paste.")
+                    } else {
+                        highlighter.highlight(target)
+                        runRequest(DropRequest(uri, item.mimeType, target))
+                    }
+                } catch (_: Exception) {
+                    highlighter.clear()
+                    StackOperation.release()
+                    onStatus("Screenshot or target unavailable; image kept.")
+                }
+            }, contentAlignment = Alignment.Center) { Text("INSERT", color = colors.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+            if (preferences.allowStackDelete) Box(Modifier.width(34.dp).fillMaxHeight().clickable {
+                if (!StackOperation.busy()) removeItem()
+            }, contentAlignment = Alignment.Center) { Text("×", color = colors.textPrimary, fontSize = 20.sp) }
+        }
+    }
 }
 
 private fun handleNativeDragResult(
