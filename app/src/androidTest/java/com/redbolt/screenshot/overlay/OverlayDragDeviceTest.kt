@@ -138,6 +138,7 @@ class OverlayDragDeviceTest {
                 focused = com.redbolt.screenshot.accessibility.DropAccessibilityService.focusedTarget()
             }
             assertNotNull("An actual focused editor must be discoverable", focused)
+            assertEquals("Focused editor must belong to the separate receiver", "com.lgg.boltshot.receiver", focused?.packageName)
             val item = repository.all().single()
             val paste = com.redbolt.screenshot.drop.SmartPasteMethod().execute(context,
                 com.redbolt.screenshot.drop.DropRequest(item.contentUri(context), item.mimeType, focused))

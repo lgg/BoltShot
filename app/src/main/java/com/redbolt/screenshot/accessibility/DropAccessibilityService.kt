@@ -220,6 +220,9 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
         val start = node.textSelectionStart
         val end = node.textSelectionEnd
         if (start >= 0 && end >= 0) return start == end
+        // Android may omit a caret range for a hint-only, empty editor. The hint flag
+        // is sufficient to establish there is no draft text to replace; do not read text.
+        if (start == -1 && end == -1 && node.isShowingHintText) return true
         val pkg = node.packageName?.toString()
         return start == -1 && end == -1 && (pkg == "com.openai.chatgpt" || pkg == "org.telegram.messenger" ||
             pkg == "org.telegram.messenger.web" || pkg == "org.telegram.messenger.beta")
@@ -228,13 +231,35 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
     private fun withMatching(target: DropTarget, block: (AccessibilityNodeInfo, AccessibilityNodeInfo) -> Boolean): Boolean {
         val root = rootForPackage(target.packageName, target.windowId) ?: return false
         try {
+            // Search the original window's platform input focus directly before tree
+            // traversal; virtual editors are not always children of the reported root.
+            val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            if (focused != null) {
+                try {
+                    if (isEditor(focused) && focused.isFocused &&
+                        sameDropTarget(target, focused.toDropTarget(root.packageName?.toString())))
+                        return block(root, focused)
+                } finally { if (focused !== root) focused.recycle() }
+            }
             val node = findMatchingEditable(root, target, 0, newScanBudget()) ?: return false
             try { return block(root, node) } finally { if (node !== root) node.recycle() }
         } finally { root.recycle() }
     }
 
-    private fun requestFocus(target: DropTarget): Boolean = withMatching(target) { _, node ->
-        selectionSafe(node) && (node.isFocused || node.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+    private fun focusProblem(target: DropTarget): String? {
+        var problem: String? = "Original editor could not be matched in its foreground window"
+        withMatching(target) { _, node ->
+            problem = when {
+                node.isFocused && !selectionSafe(node) -> "Editor found but caret safety unavailable (selection range or hint not exposed)"
+                node.isFocused -> null
+                node.textSelectionStart >= 0 && node.textSelectionEnd >= 0 &&
+                    node.textSelectionStart != node.textSelectionEnd -> "Editor contains selected text"
+                node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) -> null
+                else -> "Editor found but Android refused input focus"
+            }
+            true
+        }
+        return problem
     }
 
     private fun verifiedFocus(target: DropTarget): Boolean = withMatching(target) { _, node ->
@@ -260,8 +285,9 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
 
     override fun pasteImage(target: DropTarget, uri: Uri, mimeType: String): PasteAttempt? {
         if (!mimeType.startsWith("image/")) return refusal(target, "Unsupported image MIME type", fallback = true)
-        val focusRequested = onServiceThread { requestFocus(target) }
-        if (focusRequested != true) return refusal(target, "Target window, editor or safe caret could not be revalidated")
+        val focus = onServiceThread { focusProblem(target) ?: "" }
+        if (focus == null) return refusal(target, "Timed out before requesting input focus")
+        if (focus.isNotEmpty()) return refusal(target, focus)
         if (!target.focused) Thread.sleep(120)
         val prepared = onServiceThread { prepare(target, uri) }
             ?: return refusal(target, "Focused editor changed, selected text or clipboard unavailable before paste")
@@ -289,8 +315,9 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
     override fun alternativePaste(target: DropTarget, uri: Uri, mimeType: String, methodId: String): DropResult {
         fun result(outcome: DropOutcome, reason: String) = DropResult(outcome, reason, methodId)
         if (!mimeType.startsWith("image/")) return result(DropOutcome.UNSUPPORTED, "Unsupported image MIME type")
-        if (onServiceThread { requestFocus(target) } != true)
-            return result(DropOutcome.CANCELLED, "Original editor or safe caret could not be revalidated")
+        val focus = onServiceThread { focusProblem(target) ?: "" }
+        if (focus == null) return result(DropOutcome.CANCELLED, "Timed out before requesting input focus")
+        if (focus.isNotEmpty()) return result(DropOutcome.CANCELLED, focus)
         if (!target.focused) Thread.sleep(120)
         if (methodId == DropMethodIds.IME_COMMIT) {
             val dispatched = onServiceThread {
@@ -520,7 +547,7 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
         fun collect(current: AccessibilityNodeInfo, level: Int) {
             if (level > MAX_TREE_DEPTH || budget[0]-- <= 0 || !current.isVisibleToUser ||
                 current.isPassword || isSensitive(current) || matches.size > 1) return
-            if (isEditor(current) && sameDropTarget(target, current.toDropTarget(current.packageName?.toString()))) {
+            if (isEditor(current) && sameDropTarget(target, current.toDropTarget(target.packageName))) {
                 @Suppress("DEPRECATION")
                 matches.add(AccessibilityNodeInfo.obtain(current))
             }
