@@ -37,11 +37,11 @@ class ScreenshotMonitorService : LifecycleService() {
 
     private fun syncStackVisibility(force: Boolean = false) {
         val prefs = ScreenshotPreferences(this)
-        if (!prefs.floatingStackEnabled || !Settings.canDrawOverlays(this)) {
+        if (!prefs.floatingPromptEnabled || !prefs.floatingStackEnabled || !Settings.canDrawOverlays(this)) {
             if (ScreenshotOverlay.isStackShowing()) ScreenshotOverlay.hide(this)
             return
         }
-        if (force || prefs.alwaysShowStack) ScreenshotOverlay.ensureStack(this)
+        if (force || prefs.alwaysShowStack) ScreenshotOverlay.ensureStack(this, explicit = force)
     }
 
     override fun onDestroy() {
@@ -57,7 +57,7 @@ class ScreenshotMonitorService : LifecycleService() {
         SystemPreviewDismissAccessibilityService.scheduleIfEnabled(this)
         val prefs = ScreenshotPreferences(this)
         if (prefs.floatingStackEnabled) {
-            if (Settings.canDrawOverlays(this)) {
+            if (prefs.floatingPromptEnabled && Settings.canDrawOverlays(this)) {
                 ScreenshotPromptLauncher.show(this, uri)
                 return
             }

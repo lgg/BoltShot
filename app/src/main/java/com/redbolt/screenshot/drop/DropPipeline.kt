@@ -57,7 +57,16 @@ class DropPipeline(
 object DropMethodIds {
     const val NATIVE = "native"
     const val SMART = "smart"
-    const val IME = "ime"
+    const val IME = "ime" // Keep persisted keyboard setting id.
+    const val GESTURE = "gesture"
+    const val IME_COMMIT = "ime_commit"
+    const val SHARE = "share"
     const val CLIPBOARD = "clipboard"
-    val DEFAULT_ORDER = listOf(NATIVE, SMART, IME, CLIPBOARD)
+    val DEFAULT_ORDER = listOf(NATIVE, SMART, IME, GESTURE, IME_COMMIT, SHARE, CLIPBOARD)
+    val DEFAULT_ENABLED = setOf(NATIVE, SMART)
+    val TARGET_METHODS = setOf(SMART, IME, GESTURE, IME_COMMIT)
+
+    /** Native is possible only as the first enabled method while the pointer is still down. */
+    fun shouldStartNative(order: List<String>, forceTracking: Boolean): Boolean =
+        !forceTracking && order.firstOrNull() == NATIVE
 }

@@ -20,7 +20,7 @@ object ScreenshotPromptLauncher {
     }
 
     fun showTest(context: Context) {
-        if (ScreenshotPreferences(context).floatingStackEnabled && Settings.canDrawOverlays(context)) {
+        if (ScreenshotPreferences(context).let { it.floatingPromptEnabled && it.floatingStackEnabled } && Settings.canDrawOverlays(context)) {
             ScreenshotOverlay.ensureStack(context)
         } else present(context.applicationContext, testUri)
     }
@@ -30,7 +30,7 @@ object ScreenshotPromptLauncher {
         if (prefs.vibrateOnPrompt) {
             vibrate(context)
         }
-        if (Settings.canDrawOverlays(context) && ScreenshotOverlay.show(context, uri)) {
+        if (prefs.floatingPromptEnabled && Settings.canDrawOverlays(context) && ScreenshotOverlay.show(context, uri)) {
             return
         }
         if (uri != testUri) {

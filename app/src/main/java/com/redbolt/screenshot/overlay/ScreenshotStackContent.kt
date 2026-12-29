@@ -49,12 +49,13 @@ fun ScreenshotStackContent(
     preferences: ScreenshotPreferences,
     items: List<ScreenshotItem>,
     refreshVersion: Int,
+    initiallyExpanded: Boolean,
     onItemsChanged: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = BoltTheme.colors
     val expandedWidth = (LocalConfiguration.current.screenWidthDp - 16).coerceIn(160, 360).dp
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(initiallyExpanded) }
     var dragStatus by remember { mutableStateOf(context.getString(R.string.stack_drag_hint)) }
     val dragController = remember { NativeImageDragController() }
     val dropSettings = remember { DropSettings(context) }
@@ -71,7 +72,7 @@ fun ScreenshotStackContent(
     }
 
     Surface(
-        modifier = Modifier.width(if (expanded) expandedWidth else 80.dp).padding(8.dp)
+        modifier = Modifier.width(if (expanded) expandedWidth else 116.dp).padding(8.dp)
             .onGloballyPositioned {
                 Handler(Looper.getMainLooper()).post {
                     ScreenshotOverlay.moveStackBy(context, 0f, 0f)
@@ -87,7 +88,17 @@ fun ScreenshotStackContent(
                 Box(
                     modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                         .semantics { contentDescription = "BoltShot stack bubble" }
-                        .clickable { if (!StackOperation.busy()) expanded = !expanded },
+                        .clickable { if (!StackOperation.busy()) expanded = !expanded }
+                        .pointerInput(expanded) {
+                            if (!expanded) detectDragGestures(
+                                onDragEnd = { ScreenshotOverlay.saveStackPosition(context) },
+                                onDragCancel = { ScreenshotOverlay.saveStackPosition(context) },
+                                onDrag = { change, amount ->
+                                    change.consume()
+                                    if (!StackOperation.busy()) ScreenshotOverlay.moveStackBy(context, amount.x, amount.y)
+                                },
+                            )
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(Modifier.size(36.dp).clip(CircleShape).background(colors.accent), contentAlignment = Alignment.Center) {
@@ -118,12 +129,11 @@ fun ScreenshotStackContent(
                     Box(Modifier.sizeIn(minWidth = 40.dp, minHeight = 48.dp).clickable {
                         if (!StackOperation.busy()) expanded = false
                     }, contentAlignment = Alignment.Center) { Text("⌄", color = colors.textPrimary, fontSize = 20.sp) }
-                    if (!preferences.alwaysShowStack) {
-                        Box(Modifier.sizeIn(minWidth = 40.dp, minHeight = 48.dp).clickable {
-                            if (!StackOperation.busy()) onDismiss()
-                        }, contentAlignment = Alignment.Center) { Text("×", color = colors.textMuted, fontSize = 20.sp) }
-                    }
                 }
+                Box(Modifier.sizeIn(minWidth = 36.dp, minHeight = 48.dp)
+                    .semantics { contentDescription = "Hide screenshot stack" }
+                    .clickable { if (!StackOperation.busy()) onDismiss() },
+                    contentAlignment = Alignment.Center) { Text("×", color = colors.textMuted, fontSize = 20.sp) }
             }
             AnimatedVisibility(visible = expanded) {
                 Column {
@@ -231,7 +241,7 @@ private fun ScreenshotThumbnail(
             return ThumbnailDragView.Mode.NONE
         }
         val order = dropSettings.enabledOrder()
-        if (!preferences.useCustomTrackingDrag && DropMethodIds.NATIVE in order) {
+        if (DropMethodIds.shouldStartNative(order, preferences.useCustomTrackingDrag)) {
             val startedAt = SystemClock.elapsedRealtime()
             val started = runCatching {
                 dragController.start(source, uri, item.mimeType, bitmap) { accepted ->
@@ -248,10 +258,10 @@ private fun ScreenshotThumbnail(
                 return ThumbnailDragView.Mode.NATIVE
             }
             diagnostics.recordSafely(DropResult(DropOutcome.UNSUPPORTED, "Android did not start native drag", DropMethodIds.NATIVE,
-                SystemClock.elapsedRealtime() - startedAt), null, DropMethodIds.SMART in order && TargetAccessRegistry.active != null)
+                SystemClock.elapsedRealtime() - startedAt), null, order.any { it != DropMethodIds.NATIVE } && TargetAccessRegistry.active != null)
         }
         // Fallback is allowed only before native drag has actually started.
-        if (DropMethodIds.SMART in order && TargetAccessRegistry.active != null) {
+        if (order.any { it != DropMethodIds.NATIVE } && TargetAccessRegistry.active != null) {
             ownsTracking = true
             runCatching {
                 customDragController.begin(uri, item.mimeType)
@@ -259,13 +269,12 @@ private fun ScreenshotThumbnail(
                 ghost.show(bitmap, x, y)
                 source.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             }.onFailure { cancelTracking(); return ThumbnailDragView.Mode.NONE }
-            onStatus("Tracked drag: release over a focused editable field.")
+            onStatus("Tracked drag: release over an editable field.")
             return ThumbnailDragView.Mode.TRACKED
         }
         StackOperation.release()
-        onStatus(if (DropMethodIds.NATIVE !in order && DropMethodIds.SMART !in order)
-            "Enable Native Drag or Smart Drop in settings."
-        else "Native drag unavailable. Enable Smart Drop accessibility for tracked insertion, or use COPY.")
+        onStatus(if (order.isEmpty()) "Enable an insertion method in settings."
+        else "Tracked drag requires connected Smart Drop accessibility. Use INSERT for clipboard or share-only methods.")
         return ThumbnailDragView.Mode.NONE
     }
 
@@ -293,7 +302,7 @@ private fun ScreenshotThumbnail(
                             customDragController.cancel()
                             StackOperation.release()
                             diagnostics.recordSafely(DropResult(DropOutcome.CANCELLED, "No target at release", "custom"), null, false)
-                            onStatus("No focused editable target at release. Screenshot kept.")
+                            onStatus("No accessible editable target at release. Screenshot kept.")
                         } else runRequest(request)
                     }
                 }
@@ -339,9 +348,11 @@ private fun ScreenshotThumbnail(
                     val target = TargetAccessRegistry.active?.focusedTarget()
                     val uri = item.contentUri(context)
                     repository.protectUri(uri)
-                    if (target == null) {
+                    if (target == null && dropSettings.enabledOrder().none { it == DropMethodIds.CLIPBOARD || it == DropMethodIds.SHARE }) {
                         StackOperation.release()
-                        onStatus("Focus an editable target before INSERT. Use COPY for manual paste.")
+                        val reason = if (TargetAccessRegistry.active == null) "Smart Drop accessibility is not connected." else "No accessible editable target was found. Focus the field and retry."
+                        diagnostics.recordSafely(DropResult(DropOutcome.UNSUPPORTED, reason, "insert"), null, false)
+                        onStatus(reason)
                     } else {
                         highlighter.highlight(target)
                         runRequest(DropRequest(uri, item.mimeType, target))

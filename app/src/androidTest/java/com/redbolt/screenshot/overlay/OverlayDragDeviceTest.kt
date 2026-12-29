@@ -29,13 +29,14 @@ import java.util.concurrent.atomic.AtomicInteger
 class OverlayDragDeviceTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
-    private val automation = instrumentation.uiAutomation
+    private val automation = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
 
     @Test fun persistentBubbleCapturesPublishedScreenshotAndNativeDragTransfersToReceiver() {
         assertTrue("Overlay permission must be granted by CI", Settings.canDrawOverlays(context))
         val repository = ScreenshotRepository(context)
         repository.clear()
         ScreenshotPreferences(context).apply {
+            floatingPromptEnabled = true
             floatingStackEnabled = true
             alwaysShowStack = true
             useCustomTrackingDrag = false
@@ -63,7 +64,13 @@ class OverlayDragDeviceTest {
             }
             // The bubble exists before an image or MediaStore observer event.
             val bubble = awaitRect("persistent collapsed bubble") { it.contentDescription?.toString()?.contains("BoltShot stack bubble") == true || it.text?.toString() == "B" }
-            tap(bubble.centerX().toFloat(), bubble.centerY().toFloat())
+            drag(bubble.centerX().toFloat(), bubble.centerY().toFloat(),
+                bubble.centerX().toFloat() - 100f, bubble.centerY().toFloat() + 100f, hold = false)
+            SystemClock.sleep(300)
+            val moved = awaitRect("moved collapsed bubble") { it.contentDescription?.toString()?.contains("BoltShot stack bubble") == true || it.text?.toString() == "B" }
+            assertTrue("Collapsed B must move without expanding", moved.centerY() > bubble.centerY() + 40)
+            assertTrue("Drag position is persisted", ScreenshotPreferences(context).stackPositionY > 80)
+            tap(moved.centerX().toFloat(), moved.centerY().toFloat())
             awaitRect("empty stack") { it.text?.toString()?.contains("Waiting for screenshots") == true }
             val uri = makePendingScreenshot()
             published = uri
@@ -95,7 +102,65 @@ class OverlayDragDeviceTest {
             drag(again.centerX().toFloat(), again.centerY().toFloat(), tx, ty, hold = false)
             awaitRect("receiver verified direct move drop") { it.text?.toString() == "RECEIVED 2 48x32" }
             assertEquals("Repeated observer/poll must not duplicate storage", 1, repository.all().size)
+            SystemClock.sleep(1_500)
+            val close = awaitRect("close whole stack") { it.contentDescription?.toString() == "Hide screenshot stack" }
+            tap(close.centerX().toFloat(), close.centerY().toFloat())
+            instrumentation.runOnMainSync {
+                assertFalse("Closing the widget hides it without deleting files", ScreenshotOverlay.isStackShowing())
+                assertFalse("Automatic persistent sync must not reopen an explicitly closed stack",
+                    ScreenshotOverlay.ensureStack(context, explicit = false))
+                assertTrue(ScreenshotOverlay.ensureStack(context))
+            }
+            assertEquals("Close and reopen must preserve stack items", 1, repository.all().size)
+            instrumentation.runOnMainSync {
+                ScreenshotPreferences(context).floatingPromptEnabled = false
+                ScreenshotOverlay.hide(context)
+                assertFalse("App switch off must prevent overlay despite granted permission", ScreenshotOverlay.ensureStack(context))
+                ScreenshotPreferences(context).floatingPromptEnabled = true
+            }
+            // Real cross-package clipboard paste: accessibility must bind and the receiver
+            // must read the actual private URI, not merely acknowledge an action.
+            shell("settings put secure enabled_accessibility_services com.lgg.boltshot/com.redbolt.screenshot.accessibility.DropAccessibilityService")
+            shell("settings put secure accessibility_enabled 1")
+            val serviceDeadline = SystemClock.uptimeMillis() + 15_000
+            while (!com.redbolt.screenshot.accessibility.DropAccessibilityService.isConnected() &&
+                SystemClock.uptimeMillis() < serviceDeadline) SystemClock.sleep(150)
+            assertTrue("Smart Drop service must actually bind", com.redbolt.screenshot.accessibility.DropAccessibilityService.isConnected())
+            shell("am force-stop com.lgg.boltshot.receiver")
+            shell("am start -W -n com.lgg.boltshot.receiver/.DropReceiverActivity --ez rich true")
+            awaitRect("rich receiver") { it.text?.toString() == "RICH RECEIVER READY" }
+            val field = awaitRect("rich editor") { it.contentDescription?.toString() == "Controlled image editor" }
+            tap(field.centerX().toFloat(), field.centerY().toFloat())
+            var focused = com.redbolt.screenshot.accessibility.DropAccessibilityService.focusedTarget()
+            val focusDeadline = SystemClock.uptimeMillis() + 5_000
+            while (focused == null && SystemClock.uptimeMillis() < focusDeadline) {
+                SystemClock.sleep(150)
+                focused = com.redbolt.screenshot.accessibility.DropAccessibilityService.focusedTarget()
+            }
+            assertNotNull("An actual focused editor must be discoverable", focused)
+            val item = repository.all().single()
+            val paste = com.redbolt.screenshot.drop.SmartPasteMethod().execute(context,
+                com.redbolt.screenshot.drop.DropRequest(item.contentUri(context), item.mimeType, focused))
+            assertEquals("Smart paste must dispatch to the controlled editor: " + paste.reason,
+                com.redbolt.screenshot.drop.DropOutcome.SUCCESS, paste.outcome)
+            awaitRect("receiver verified clipboard image pixels") { it.text?.toString() == "RICH RECEIVED 1 48x32" }
+            assertEquals("Clipboard dispatch alone must retain the stack", 1, repository.all().size)
+            shell("am force-stop com.lgg.boltshot.receiver")
+            shell("am start -W -n com.lgg.boltshot.receiver/.DropReceiverActivity --ez rich true --ez accept false")
+            awaitRect("rejecting rich receiver") { it.text?.toString() == "RICH RECEIVER READY" }
+            val rejectField = awaitRect("rejecting editor") { it.contentDescription?.toString() == "Controlled image editor" }
+            tap(rejectField.centerX().toFloat(), rejectField.centerY().toFloat())
+            val rejectTarget = com.redbolt.screenshot.accessibility.DropAccessibilityService.focusedTarget()
+            assertNotNull("Rejecting control exposes an editor as well", rejectTarget)
+            val rejected = com.redbolt.screenshot.drop.DropPipelineProvider.create(
+                com.redbolt.screenshot.drop.FileDropDiagnostics(context)).execute(context,
+                com.redbolt.screenshot.drop.DropRequest(item.contentUri(context), item.mimeType, rejectTarget),
+                listOf(com.redbolt.screenshot.drop.DropMethodIds.SMART))
+            assertNotEquals("Rejected or ambiguous image paste must not claim verified attachment", com.redbolt.screenshot.drop.DropOutcome.SUCCESS, rejected.outcome)
+            assertEquals("Rejected screenshot must remain", 1, repository.all().size)
         } finally {
+            shell("settings put secure enabled_accessibility_services ''")
+            shell("settings put secure accessibility_enabled 0")
             instrumentation.runOnMainSync { detector.stop(); ScreenshotOverlay.hide(context) }
             published?.let { runCatching { context.contentResolver.delete(it, null, null) } }
             repository.clear()

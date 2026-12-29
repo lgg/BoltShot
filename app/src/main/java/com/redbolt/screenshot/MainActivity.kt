@@ -34,6 +34,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -86,7 +88,11 @@ class MainActivity : ComponentActivity() {
     private var copyRowOnTop by mutableStateOf(true)
     private var dismissSystemPreview by mutableStateOf(false)
     private var floatingStackEnabled by mutableStateOf(true)
-    private var alwaysShowStack by mutableStateOf(true)
+    private var floatingPromptEnabled by mutableStateOf(true)
+    private var awaitingOverlayGrant = false
+    private var showStackAfterGrant = false
+    private var alwaysShowStack by mutableStateOf(false)
+    private var expandStackOnCapture by mutableStateOf(true)
     private var showStackCounter by mutableStateOf(true)
     private var allowStackDelete by mutableStateOf(true)
     private var allowStackSwipeDismiss by mutableStateOf(true)
@@ -94,6 +100,7 @@ class MainActivity : ComponentActivity() {
     private var confirmClearStack by mutableStateOf(false)
     private var stackItemLimit by mutableFloatStateOf(10f)
     private var useCustomTrackingDrag by mutableStateOf(false)
+    private var targetDetectionMode by mutableStateOf("auto")
     private var dropMethods by mutableStateOf<List<DropMethodSetting>>(emptyList())
     private var recentDropDiagnostics by mutableStateOf<List<String>>(emptyList())
     private var systemPreviewDismissDelayMs by mutableFloatStateOf(
@@ -117,6 +124,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         loadPreferences()
+        awaitingOverlayGrant = savedInstanceState?.getBoolean("awaitingOverlayGrant") ?: false
+        showStackAfterGrant = savedInstanceState?.getBoolean("showStackAfterGrant") ?: false
         hasMediaPermission = hasMediaAccess()
         hasNotificationPermission = hasNotificationAccess()
         hasOverlayPermission = Settings.canDrawOverlays(this)
@@ -202,18 +211,36 @@ class MainActivity : ComponentActivity() {
                         } else {
                             getString(R.string.overlay_permission_subtitle_off)
                         },
-                        checked = hasOverlayPermission,
-                        onCheckedChange = {
-                            openOverlaySettings()
-                        },
+                        checked = hasOverlayPermission && floatingPromptEnabled,
+                        onCheckedChange = { setFloatingPrompt(it) },
                     )
-                    if (!hasOverlayPermission) {
+                    if (floatingPromptEnabled && hasOverlayPermission && floatingStackEnabled) {
                         Spacer(modifier = Modifier.height(12.dp))
-                        SettingsButton(
-                            label = getString(R.string.enable_overlay),
-                            primary = true,
-                            onClick = { openOverlaySettings() },
+                        Text("DISPLAY MODE", fontFamily = BodyFont, color = colors.textMuted, fontSize = 10.sp)
+                        ChoiceRow(
+                            title = getString(R.string.stack_after_capture_title),
+                            subtitle = getString(R.string.stack_after_capture_subtitle),
+                            selected = !alwaysShowStack,
+                            onClick = { setAlwaysShow(false) },
                         )
+                        ChoiceRow(
+                            title = getString(R.string.stack_always_title),
+                            subtitle = getString(R.string.stack_always_subtitle),
+                            selected = alwaysShowStack,
+                            onClick = { setAlwaysShow(true) },
+                        )
+                        if (!alwaysShowStack) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            SettingRow(
+                                title = getString(R.string.stack_expand_on_capture_title),
+                                subtitle = getString(R.string.stack_expand_on_capture_subtitle),
+                                checked = expandStackOnCapture,
+                                onCheckedChange = {
+                                    expandStackOnCapture = it
+                                    app.preferences.expandStackOnCapture = it
+                                },
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.height(16.dp))
                     SettingRow(
@@ -290,33 +317,31 @@ class MainActivity : ComponentActivity() {
                         onCheckedChange = {
                             floatingStackEnabled = it
                             app.preferences.floatingStackEnabled = it
-                            if (it) syncMonitorState() else ScreenshotOverlay.hide(this@MainActivity)
+                            if (it) { ScreenshotOverlay.resetDismissed(); syncMonitorState() }
+                            else ScreenshotOverlay.hide(this@MainActivity)
                         },
                     )
                     if (floatingStackEnabled) {
                         Spacer(modifier = Modifier.height(12.dp))
-                        SettingRow(
-                            title = getString(R.string.stack_always_title),
-                            subtitle = getString(R.string.stack_always_subtitle),
-                            checked = alwaysShowStack,
-                            onCheckedChange = {
-                                alwaysShowStack = it
-                                app.preferences.alwaysShowStack = it
-                                if (it) syncMonitorState() else ScreenshotOverlay.hide(this@MainActivity)
-                            },
-                        )
                         SettingsButton(
                             label = getString(R.string.stack_show_now),
                             primary = false,
                             onClick = {
-                                if (!Settings.canDrawOverlays(this@MainActivity)) openOverlaySettings()
-                                else ScreenshotOverlay.ensureStack(this@MainActivity)
+                                if (!Settings.canDrawOverlays(this@MainActivity)) {
+                                    showStackAfterGrant = true
+                                    setFloatingPrompt(true)
+                                } else {
+                                    if (!floatingPromptEnabled) setFloatingPrompt(true)
+                                    ScreenshotOverlay.ensureStack(this@MainActivity)
+                                }
                             },
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         SettingRow(
                             title = getString(R.string.smart_drop_accessibility_title),
-                            subtitle = if (hasDropAccessibility) getString(R.string.smart_drop_accessibility_on) else getString(R.string.smart_drop_accessibility_off),
+                            subtitle = if (hasDropAccessibility && DropAccessibilityService.isConnected()) getString(R.string.smart_drop_accessibility_on)
+                            else if (hasDropAccessibility) "Enabled in Android, waiting for service connection"
+                            else getString(R.string.smart_drop_accessibility_off),
                             checked = hasDropAccessibility,
                             onCheckedChange = { DropAccessibilityService.openSettings(this@MainActivity) },
                         )
@@ -367,6 +392,18 @@ class MainActivity : ComponentActivity() {
                                 ScreenshotOverlay.refreshStack()
                             },
                         )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text("TARGET DETECTION", fontFamily = DotoFont, color = colors.accent, fontSize = 10.sp)
+                        listOf(
+                            Triple("auto", "Automatic", "Prefer input focus, then hit-test editable fields"),
+                            Triple("focus", "Input focus", "Only the focused editor under the release point"),
+                            Triple("hit", "Hit testing", "Find the editable field under the release point"),
+                        ).forEach { (id, title, description) ->
+                            ChoiceRow(title, description, targetDetectionMode == id) {
+                                targetDetectionMode = id
+                                app.preferences.targetDetectionMode = id
+                            }
+                        }
                         Text(
                             text = getString(R.string.drop_methods_title),
                             fontFamily = DotoFont,
@@ -386,16 +423,22 @@ class MainActivity : ComponentActivity() {
                                     DropMethodIds.NATIVE -> R.string.drop_native_title
                                     DropMethodIds.SMART -> R.string.drop_smart_title
                                     DropMethodIds.IME -> R.string.drop_ime_title
+                                    DropMethodIds.GESTURE -> R.string.drop_gesture_title
+                                    DropMethodIds.IME_COMMIT -> R.string.drop_ime_commit_title
+                                    DropMethodIds.SHARE -> R.string.drop_share_title
                                     else -> R.string.drop_clipboard_title
                                 }),
                                 subtitle = getString(when (method.id) {
                                     DropMethodIds.NATIVE -> R.string.drop_native_subtitle
                                     DropMethodIds.SMART -> if (hasDropAccessibility) R.string.drop_smart_subtitle_on else R.string.drop_smart_subtitle_off
                                     DropMethodIds.IME -> R.string.drop_ime_subtitle
+                                    DropMethodIds.GESTURE -> R.string.drop_gesture_subtitle
+                                    DropMethodIds.IME_COMMIT -> R.string.drop_ime_commit_subtitle
+                                    DropMethodIds.SHARE -> R.string.drop_share_subtitle
                                     else -> R.string.drop_clipboard_subtitle
                                 }),
                                 checked = method.enabled,
-                                available = method.id != DropMethodIds.IME,
+                                available = true,
                                 canMoveUp = index > 0,
                                 canMoveDown = index < dropMethods.lastIndex,
                                 onToggle = { enabled ->
@@ -405,6 +448,18 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onMoveUp = { moveDropMethod(index, index - 1) },
                                 onMoveDown = { moveDropMethod(index, index + 1) },
+                            )
+                        }
+                        if (dropMethods.any { it.id == DropMethodIds.IME_COMMIT && it.enabled }) {
+                            SettingsButton(
+                                label = getString(R.string.image_keyboard_enable),
+                                primary = false,
+                                onClick = { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
+                            )
+                            SettingsButton(
+                                label = getString(R.string.image_keyboard_select),
+                                primary = false,
+                                onClick = { getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.showInputMethodPicker() },
                             )
                         }
                         Spacer(modifier = Modifier.height(12.dp))
@@ -677,6 +732,17 @@ class MainActivity : ComponentActivity() {
         hasMediaPermission = hasMediaAccess()
         hasNotificationPermission = hasNotificationAccess()
         hasOverlayPermission = Settings.canDrawOverlays(this)
+        if (awaitingOverlayGrant) {
+            awaitingOverlayGrant = false
+            floatingPromptEnabled = hasOverlayPermission
+            app.preferences.floatingPromptEnabled = floatingPromptEnabled
+            if (floatingPromptEnabled) {
+                ScreenshotOverlay.resetDismissed()
+                if (showStackAfterGrant) ScreenshotOverlay.ensureStack(this)
+            }
+            showStackAfterGrant = false
+        }
+        if (!hasOverlayPermission || !floatingPromptEnabled) ScreenshotOverlay.hide(this)
         hasAllFilesAccess = ScreenshotActions.hasAllFilesAccess(this)
         hasAccessibilityDismiss = SystemPreviewDismissAccessibilityService.isEnabled(this)
         hasDropAccessibility = DropAccessibilityService.isEnabled(this)
@@ -695,17 +761,48 @@ class MainActivity : ComponentActivity() {
         selectedTheme = app.preferences.themeId
         copyRowOnTop = app.preferences.copyRowOnTop
         dismissSystemPreview = app.preferences.dismissSystemPreview
+        floatingPromptEnabled = app.preferences.floatingPromptEnabled
         floatingStackEnabled = app.preferences.floatingStackEnabled
         alwaysShowStack = app.preferences.alwaysShowStack
+        expandStackOnCapture = app.preferences.expandStackOnCapture
         showStackCounter = app.preferences.showStackCounter
         allowStackDelete = app.preferences.allowStackDelete
         allowStackSwipeDismiss = app.preferences.allowStackSwipeDismiss
         stackAutoDelete = app.preferences.stackAutoDelete
         stackItemLimit = app.preferences.stackItemLimit.toFloat()
         useCustomTrackingDrag = app.preferences.useCustomTrackingDrag
+        targetDetectionMode = app.preferences.targetDetectionMode
         dropMethods = dropSettings.methods()
         recentDropDiagnostics = FileDropDiagnostics(this).recentDescriptions()
         systemPreviewDismissDelayMs = app.preferences.systemPreviewDismissDelayMs.toFloat()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("awaitingOverlayGrant", awaitingOverlayGrant)
+        outState.putBoolean("showStackAfterGrant", showStackAfterGrant)
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun setFloatingPrompt(enabled: Boolean) {
+        hasOverlayPermission = Settings.canDrawOverlays(this)
+        if (enabled && !hasOverlayPermission) {
+            floatingPromptEnabled = false
+            app.preferences.floatingPromptEnabled = false
+            awaitingOverlayGrant = true
+            runCatching { openOverlaySettings() }.onFailure { awaitingOverlayGrant = false; showStackAfterGrant = false }
+            return
+        }
+        floatingPromptEnabled = enabled
+        app.preferences.floatingPromptEnabled = enabled
+        if (enabled) ScreenshotOverlay.resetDismissed() else ScreenshotOverlay.hide(this)
+        syncMonitorState()
+    }
+
+    private fun setAlwaysShow(enabled: Boolean) {
+        alwaysShowStack = enabled
+        app.preferences.alwaysShowStack = enabled
+        ScreenshotOverlay.resetDismissed()
+        if (enabled) syncMonitorState() else ScreenshotOverlay.hide(this)
     }
 
     private fun openOverlaySettings() {
@@ -843,6 +940,20 @@ private fun SettingRow(
                 checkedTrackColor = colors.accent,
             ),
         )
+    }
+}
+
+@Composable
+private fun ChoiceRow(title: String, subtitle: String, selected: Boolean, onClick: () -> Unit) {
+    val colors = BoltTheme.colors
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        RadioButton(selected = selected, onClick = onClick,
+            colors = RadioButtonDefaults.colors(selectedColor = colors.accent, unselectedColor = colors.textMuted))
+        Column(Modifier.weight(1f)) {
+            Text(title, fontFamily = BodyFont, color = colors.textPrimary, fontSize = 11.sp)
+            Text(subtitle, fontFamily = BodyFont, color = colors.textMuted, fontSize = 9.sp)
+        }
     }
 }
 

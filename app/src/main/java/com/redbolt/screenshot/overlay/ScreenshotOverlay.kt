@@ -34,18 +34,39 @@ object ScreenshotOverlay {
     private var stackRefresh: (() -> Unit)? = null
     private var stackParams: WindowManager.LayoutParams? = null
     private var stackRepository: ScreenshotRepository? = null
+    private var dismissedByUser = false
+
+    fun resetDismissed() { dismissedByUser = false }
+    private fun dismissStack(context: Context) {
+        dismissedByUser = true
+        hide(context)
+    }
     private val captureExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     fun isShowing(): Boolean = composeView != null
     fun isStackShowing(): Boolean = composeView?.isAttachedToWindow == true && stackRefresh != null
 
     /** Keep the collapsed stack available before any screenshot is published. */
-    fun ensureStack(context: Context): Boolean {
-        if (!android.provider.Settings.canDrawOverlays(context)) return false
+    fun ensureStack(context: Context, explicit: Boolean = true): Boolean {
+        val prefs = ScreenshotPreferences(context)
+        if (!prefs.floatingPromptEnabled || !prefs.floatingStackEnabled ||
+            !android.provider.Settings.canDrawOverlays(context)) return false
+        if (explicit) resetDismissed()
+        if (dismissedByUser) return false
         return showStack(context.applicationContext, null)
     }
 
     fun refreshStack() { stackRefresh?.invoke() }
+
+    /** Called on the main thread before an accessibility gesture. */
+    fun coversPoint(x: Float, y: Float): Boolean {
+        val view = composeView ?: return false
+        if (!view.isAttachedToWindow) return false
+        val location = IntArray(2)
+        view.getLocationOnScreen(location)
+        return x >= location[0] && x < location[0] + view.width &&
+            y >= location[1] && y < location[1] + view.height
+    }
 
     fun captureStackOnly(context: Context, uri: Uri, maxItems: Int) {
         val repository = ScreenshotRepository(context.applicationContext)
@@ -59,7 +80,10 @@ object ScreenshotOverlay {
 
     fun show(context: Context, uri: Uri): Boolean {
         val preferences = ScreenshotPreferences(context)
+        if (!preferences.floatingPromptEnabled || !android.provider.Settings.canDrawOverlays(context)) return false
         return if (preferences.floatingStackEnabled && uri != ScreenshotPromptLauncher.testUri) {
+            if (preferences.isSaved(uri.toString()) && !isStackShowing()) return true
+            resetDismissed()
             showStack(context, uri)
         } else showClassic(context, uri)
     }
@@ -97,8 +121,9 @@ object ScreenshotOverlay {
                             preferences = preferences,
                             items = state.value,
                             refreshVersion = refreshVersion.intValue,
+                            initiallyExpanded = uri != null && !preferences.alwaysShowStack && preferences.expandStackOnCapture,
                             onItemsChanged = { runCatching { repository.all() }.onSuccess { state.value = it } },
-                            onDismiss = { hide(appContext) },
+                            onDismiss = { dismissStack(appContext) },
                         )
                     }
                 }

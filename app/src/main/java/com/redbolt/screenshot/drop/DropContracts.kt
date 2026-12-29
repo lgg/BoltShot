@@ -25,20 +25,44 @@ data class DropTarget(
     val observedAtMs: Long,
     val windowId: Int = -1,
     val viewId: String? = null,
+    val uniqueId: String? = null,
 )
 
 data class DropRequest(val image: Uri, val mimeType: String, val target: DropTarget?)
-data class PasteAttempt(val accepted: Boolean, val imageNodeCountBefore: Int, val targetPackage: String, val clipboardLabel: String, val dispatched: Boolean = true)
+data class PasteAttempt(
+    val accepted: Boolean,
+    val imageNodeCountBefore: Int,
+    val targetPackage: String,
+    val clipboardLabel: String,
+    val dispatched: Boolean = true,
+    val fallbackAllowed: Boolean = false,
+    val copied: Boolean = true,
+    val reason: String? = null,
+)
+
+fun sameDropTarget(a: DropTarget, b: DropTarget): Boolean {
+    if (!a.editable || !b.editable || a.windowId != b.windowId || a.packageName != b.packageName) return false
+    if (a.uniqueId != null && b.uniqueId != null) return a.uniqueId == b.uniqueId
+    if (a.viewId != null) return b.viewId == a.viewId // caller requires a unique match in this window
+    val overlap = (minOf(a.right, b.right) - maxOf(a.left, b.left)).coerceAtLeast(0).toLong() *
+        (minOf(a.bottom, b.bottom) - maxOf(a.top, b.top)).coerceAtLeast(0)
+    val smaller = minOf((a.right - a.left).toLong() * (a.bottom - a.top),
+        (b.right - b.left).toLong() * (b.bottom - b.top))
+    return smaller > 0 && overlap * 2 >= smaller
+}
 
 /** Target implementations can be replaced without coupling them to the stack UI. */
 interface TargetDetector {
     fun targetAt(x: Float, y: Float): DropTarget?
+    fun targetAtRelease(x: Float, y: Float): DropTarget? = targetAt(x, y)
 }
 
 /** Injectable target service; the stack and pipeline depend on this contract, not AccessibilityService. */
 interface TargetAccess : TargetDetector {
     fun focusedTarget(): DropTarget?
     fun pasteImage(target: DropTarget, uri: Uri, mimeType: String): PasteAttempt?
+    fun alternativePaste(target: DropTarget, uri: Uri, mimeType: String, methodId: String): DropResult =
+        DropResult(DropOutcome.UNSUPPORTED, "Alternative paste is unavailable for this target service", methodId)
     fun currentImageNodeCount(packageName: String): Int?
     fun lastDragTarget(): DropTarget?
     fun clearLastDragTarget()
@@ -51,6 +75,7 @@ object TargetAccessRegistry {
 
 object RegisteredTargetDetector : TargetDetector {
     override fun targetAt(x: Float, y: Float): DropTarget? = TargetAccessRegistry.active?.targetAt(x, y)
+    override fun targetAtRelease(x: Float, y: Float): DropTarget? = TargetAccessRegistry.active?.targetAtRelease(x, y)
 }
 
 interface ScreenshotStack {

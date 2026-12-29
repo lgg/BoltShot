@@ -28,7 +28,7 @@ class CustomTrackingDragController(
     // Snapshot on the UI thread, not after dispatching a background task.
     override fun takeRequest(): DropRequest? {
         val uri = image ?: return null
-        val fresh = lastPoint?.let { detector.targetAt(it.first, it.second) }
+        val fresh = lastPoint?.let { detector.targetAtRelease(it.first, it.second) }
         val request = fresh?.let { DropRequest(uri, mimeType, it) }
         cancel()
         return request
