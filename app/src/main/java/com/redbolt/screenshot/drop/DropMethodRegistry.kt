@@ -14,20 +14,17 @@ class SmartPasteMethod : DropMethod {
         val expected = request.target ?: return DropResult(DropOutcome.UNSUPPORTED, "No verified drop target", id)
         val access = TargetAccessRegistry.active
             ?: return DropResult(DropOutcome.UNSUPPORTED, "Accessibility target service is unavailable", id)
-        val current = access.focusedTarget()
-            ?: return DropResult(DropOutcome.UNSUPPORTED, "Enable BoltShot target detection and focus an editable image field", id)
-        if (!sameTarget(expected, current)) return DropResult(DropOutcome.UNCERTAIN, "Focused target changed during drag", id)
-        val attempt = access.pasteImage(current, request.image, request.mimeType)
-            ?: return DropResult(DropOutcome.UNSUPPORTED, "Accessibility target service is unavailable", id)
-        if (!attempt.dispatched) return DropResult(DropOutcome.COPIED, "Image copied; paste action unavailable or target changed. Paste manually if desired.", id)
-        if (!attempt.accepted) return DropResult(DropOutcome.UNCERTAIN, "Paste was dispatched but Android reported failure; no retry is safe", id)
+        val attempt = access.pasteImage(expected, request.image, request.mimeType)
+            ?: return DropResult(DropOutcome.UNSUPPORTED, "Target service timed out before paste could run", id)
+        if (!attempt.dispatched) {
+            val reason = attempt.reason ?: "Image copied; paste action unavailable or target changed. Paste manually if desired."
+            val outcome = if (attempt.fallbackAllowed) DropOutcome.UNSUPPORTED else if (attempt.copied) DropOutcome.COPIED else DropOutcome.CANCELLED
+            return DropResult(outcome, reason, id)
+        }
+        if (!attempt.accepted) return DropResult(DropOutcome.UNCERTAIN, attempt.reason ?: "Paste was dispatched but Android reported failure; no retry is safe", id)
         DropVerificationState.set(attempt.targetPackage, attempt.imageNodeCountBefore)
         return DropResult(DropOutcome.SUCCESS, "Paste action dispatched; awaiting attachment UI verification", id)
     }
-
-    private fun sameTarget(a: DropTarget, b: DropTarget): Boolean =
-        a.editable && b.editable && b.focused && a.windowId == b.windowId && a.viewId == b.viewId &&
-            a.packageName == b.packageName && a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom
 }
 
 class ClipboardOnlyMethod : DropMethod {
@@ -49,10 +46,54 @@ class NativeDropMethod : DropMethod {
         DropResult(DropOutcome.UNSUPPORTED, "Native drag must start from a thumbnail gesture", id)
 }
 
+/** Image chip from a supported, visible input method, never a blind tap. */
 class KeyboardInsertMethod : DropMethod {
     override val id = DropMethodIds.IME
-    override fun execute(context: Context, request: DropRequest): DropResult =
-        DropResult(DropOutcome.UNSUPPORTED, "No image-capable BoltShot IME is installed; enable an IME only when one is provided", id)
+    override fun execute(context: Context, request: DropRequest): DropResult {
+        val target = request.target ?: return DropResult(DropOutcome.UNSUPPORTED, "No verified keyboard target", id)
+        return TargetAccessRegistry.active?.alternativePaste(target, request.image, request.mimeType, id)
+            ?: DropResult(DropOutcome.UNSUPPORTED, "Smart Drop accessibility service is not connected", id)
+    }
+}
+
+class GesturePasteMethod : DropMethod {
+    override val id = DropMethodIds.GESTURE
+    override fun execute(context: Context, request: DropRequest): DropResult {
+        val target = request.target ?: return DropResult(DropOutcome.UNSUPPORTED, "No verified gesture target", id)
+        return TargetAccessRegistry.active?.alternativePaste(target, request.image, request.mimeType, id)
+            ?: DropResult(DropOutcome.UNSUPPORTED, "Smart Drop accessibility service is not connected", id)
+    }
+}
+
+class ImeCommitMethod : DropMethod {
+    override val id = DropMethodIds.IME_COMMIT
+    override fun execute(context: Context, request: DropRequest): DropResult {
+        val target = request.target ?: return DropResult(DropOutcome.UNSUPPORTED, "No verified input connection target", id)
+        return TargetAccessRegistry.active?.alternativePaste(target, request.image, request.mimeType, id)
+            ?: DropResult(DropOutcome.UNSUPPORTED, "Smart Drop accessibility service is not connected", id)
+    }
+}
+
+class ShareImageMethod : DropMethod {
+    override val id = DropMethodIds.SHARE
+    override val requiresTarget = false
+    override fun execute(context: Context, request: DropRequest): DropResult {
+        if (!request.mimeType.startsWith("image/")) return DropResult(DropOutcome.UNSUPPORTED, "Not an image", id)
+        ScreenshotRepository(context).protectUri(request.image)
+        val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = request.mimeType
+            putExtra(android.content.Intent.EXTRA_STREAM, request.image)
+            clipData = ClipData.newUri(context.contentResolver, "BoltShot screenshot", request.image)
+            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = android.content.Intent.createChooser(intent, null).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            context.startActivity(chooser)
+            DropResult(DropOutcome.UNCERTAIN, "Share chooser requested; select a recipient. Attachment is not verified.", id)
+        } catch (_: android.content.ActivityNotFoundException) {
+            DropResult(DropOutcome.UNSUPPORTED, "No compatible Android share chooser", id)
+        }
+    }
 }
 
 class AccessibilityResultVerifier : ResultVerifier {
@@ -99,7 +140,7 @@ object DropVerificationState {
 
 class DropMethodCatalog {
     private val methods: Map<String, DropMethod> = listOf(
-        NativeDropMethod(), SmartPasteMethod(), KeyboardInsertMethod(), ClipboardOnlyMethod(),
+        NativeDropMethod(), SmartPasteMethod(), KeyboardInsertMethod(), GesturePasteMethod(), ImeCommitMethod(), ShareImageMethod(), ClipboardOnlyMethod(),
     ).associateBy(DropMethod::id)
     fun get(id: String): DropMethod? = methods[id]
     fun all(): Map<String, DropMethod> = methods

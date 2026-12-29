@@ -166,7 +166,7 @@ class DropPipelineTest {
         settings.setEnabled("clipboard", true)
         settings.setOrder(listOf("smart", "clipboard", "native", "ime"))
         assertEquals(listOf("smart", "clipboard"), settings.enabledOrder())
-        assertEquals(listOf("smart", "clipboard", "native", "ime"), settings.methods().map { it.id })
+        assertEquals(listOf("smart", "clipboard", "native", "ime", "gesture", "ime_commit", "share"), settings.methods().map { it.id })
         settings.reset()
         assertTrue(settings.methods().first { it.id == "native" }.enabled)
         assertTrue(settings.methods().first { it.id == "smart" }.enabled)
@@ -299,11 +299,55 @@ class DropPipelineTest {
         assertTrue(original.exists())
     }
 
-    @Test fun unavailableImeCannotBeEnabled() {
+    @Test fun allExperimentalMethodsCanBeToggledAndReorderedIndependently() {
         val settings = DropSettings(context)
         settings.reset()
-        settings.setEnabled(DropMethodIds.IME, true)
-        assertFalse(DropMethodIds.IME in settings.enabledOrder())
+        val custom = listOf(DropMethodIds.IME, DropMethodIds.GESTURE, DropMethodIds.IME_COMMIT, DropMethodIds.SHARE)
+        custom.forEach { assertFalse(it in settings.enabledOrder()); settings.setEnabled(it, true) }
+        settings.setOrder(custom + DropMethodIds.DEFAULT_ORDER)
+        assertEquals(custom + listOf(DropMethodIds.NATIVE, DropMethodIds.SMART), DropSettings(context).enabledOrder())
+        custom.forEach { settings.setEnabled(it, false) }
+        assertEquals(listOf(DropMethodIds.NATIVE, DropMethodIds.SMART), settings.enabledOrder())
+        assertEquals(DropMethodIds.DEFAULT_ORDER.toSet(), DropMethodCatalog().all().keys)
+    }
+
+    @Test fun nativeStartsOnlyInLiveGestureWhenRankedFirst() {
+        assertTrue(DropMethodIds.shouldStartNative(listOf("native", "smart"), false))
+        assertFalse(DropMethodIds.shouldStartNative(listOf("ime", "native", "gesture"), false))
+        assertFalse(DropMethodIds.shouldStartNative(listOf("native", "smart"), true))
+        assertFalse(DropMethodIds.shouldStartNative(emptyList(), false))
+    }
+
+    @Test fun stableFieldIdentitySurvivesKeyboardLayoutButNotOtherWindow() {
+        val original = target.copy(viewId = "composer")
+        assertTrue(sameDropTarget(original, original.copy(top = 400, bottom = 500)))
+        assertFalse(sameDropTarget(original, original.copy(windowId = 99)))
+        assertFalse(sameDropTarget(original, original.copy(viewId = "different")))
+        assertFalse(sameDropTarget(original.copy(viewId = null), original.copy(viewId = null, top = 400, bottom = 500)))
+    }
+
+    @Test fun explicitlyUndispatchedPasteCanAdvanceToNextMethod() {
+        val old = TargetAccessRegistry.active
+        val access = object : TargetAccess {
+            override fun targetAt(x: Float, y: Float) = this@DropPipelineTest.target
+            override fun focusedTarget() = this@DropPipelineTest.target
+            override fun pasteImage(target: DropTarget, uri: Uri, mimeType: String) =
+                PasteAttempt(false, 0, "test.receiver", "test", dispatched = false, fallbackAllowed = true,
+                    reason = "ACTION_PASTE unavailable; editor still valid")
+            override fun currentImageNodeCount(packageName: String): Int? = null
+            override fun lastDragTarget(): DropTarget? = null
+            override fun clearLastDragTarget() = Unit
+        }
+        try {
+            TargetAccessRegistry.active = access
+            val smart = SmartPasteMethod()
+            val fallback = FakeMethod("gesture", DropOutcome.COPIED)
+            val result = DropPipeline(mapOf(smart.id to smart, fallback.id to fallback),
+                FakeVerifier(DropOutcome.SUCCESS), RecordingDiagnostics())
+                .execute(context, request(), listOf(smart.id, fallback.id))
+            assertEquals(DropOutcome.COPIED, result.outcome)
+            assertEquals(1, fallback.calls)
+        } finally { TargetAccessRegistry.active = old }
     }
 
     @Test fun screenshotClassifierUsesNameOrScreenshotDirectoryNotArbitraryPhotos() {
@@ -342,13 +386,22 @@ class DropPipelineTest {
         } finally { TargetAccessRegistry.active = old }
     }
 
-    @Test fun persistentBubblePreferenceDefaultsOnAndCanBeDisabled() {
+    @Test fun overlayPreferencesAreIndependentAndPersist() {
         val preferences = com.redbolt.screenshot.handler.ScreenshotPreferences(context)
-        context.getSharedPreferences("bolt_screenshot_prefs", Context.MODE_PRIVATE).edit().remove("stack_always_visible").commit()
-        assertTrue(preferences.alwaysShowStack)
-        preferences.alwaysShowStack = false
-        assertFalse(com.redbolt.screenshot.handler.ScreenshotPreferences(context).alwaysShowStack)
+        context.getSharedPreferences("bolt_screenshot_prefs", Context.MODE_PRIVATE).edit()
+            .remove("stack_always_visible").remove("stack_expand_on_capture").remove("floating_prompt_enabled").commit()
+        assertFalse(preferences.alwaysShowStack)
+        assertTrue(preferences.expandStackOnCapture)
+        assertTrue(preferences.floatingPromptEnabled)
         preferences.alwaysShowStack = true
+        preferences.expandStackOnCapture = false
+        preferences.floatingPromptEnabled = false
+        preferences.targetDetectionMode = "hit"
+        val reloaded = com.redbolt.screenshot.handler.ScreenshotPreferences(context)
+        assertTrue(reloaded.alwaysShowStack)
+        assertFalse(reloaded.expandStackOnCapture)
+        assertFalse(reloaded.floatingPromptEnabled)
+        assertEquals("hit", reloaded.targetDetectionMode)
     }
 
     private fun request(target: DropTarget? = this.target) = DropRequest(Uri.parse("content://test/image"), "image/png", target)

@@ -41,12 +41,21 @@ class ScreenshotPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_DISMISS_SYSTEM_PREVIEW, false)
         set(value) = prefs.edit().putBoolean(KEY_DISMISS_SYSTEM_PREVIEW, value).apply()
 
+    // Independent of the system overlay grant; existing users retain the old enabled behavior.
+    var floatingPromptEnabled: Boolean
+        get() = prefs.getBoolean("floating_prompt_enabled", true)
+        set(value) = prefs.edit().putBoolean("floating_prompt_enabled", value).apply()
+
+    var expandStackOnCapture: Boolean
+        get() = prefs.getBoolean("stack_expand_on_capture", true)
+        set(value) = prefs.edit().putBoolean("stack_expand_on_capture", value).apply()
+
     var floatingStackEnabled: Boolean
         get() = prefs.getBoolean(KEY_STACK_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_STACK_ENABLED, value).apply()
 
     var alwaysShowStack: Boolean
-        get() = prefs.getBoolean(KEY_STACK_ALWAYS_VISIBLE, true)
+        get() = prefs.getBoolean(KEY_STACK_ALWAYS_VISIBLE, false)
         set(value) = prefs.edit().putBoolean(KEY_STACK_ALWAYS_VISIBLE, value).apply()
 
     var showStackCounter: Boolean
@@ -76,6 +85,10 @@ class ScreenshotPreferences(context: Context) {
     var stackItemLimit: Int
         get() = prefs.getInt(KEY_STACK_LIMIT, 10).coerceIn(1, 100)
         set(value) = prefs.edit().putInt(KEY_STACK_LIMIT, value.coerceIn(1, 100)).apply()
+
+    var targetDetectionMode: String
+        get() = prefs.getString("target_detection_mode", "auto")?.takeIf { it in setOf("auto", "focus", "hit") } ?: "auto"
+        set(value) = prefs.edit().putString("target_detection_mode", value.takeIf { it in setOf("auto", "focus", "hit") } ?: "auto").apply()
 
     var useCustomTrackingDrag: Boolean
         get() = prefs.getBoolean(KEY_CUSTOM_TRACKING_DRAG, false)

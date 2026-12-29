@@ -90,6 +90,17 @@
         </service>
 
         <service
+            android:name=".ime.BoltShotImageKeyboard"
+            android:exported="true"
+            android:label="@string/image_keyboard_name"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data android:name="android.view.im" android:resource="@xml/image_keyboard" />
+        </service>
+
+        <service
             android:name=".accessibility.DropAccessibilityService"
             android:exported="true"
             android:label="@string/smart_drop_accessibility_title"

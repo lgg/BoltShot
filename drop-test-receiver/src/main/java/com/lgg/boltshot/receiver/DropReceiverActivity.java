@@ -6,6 +6,9 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.os.Bundle;
+import android.os.Build;
+import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.view.DragAndDropPermissions;
 import android.view.DragEvent;
 import android.view.Gravity;
@@ -18,6 +21,10 @@ public final class DropReceiverActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        if (getIntent().getBooleanExtra("rich", false) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            setupRichReceiver(getIntent().getBooleanExtra("accept", true));
+            return;
+        }
         TextView target = new TextView(this);
         target.setGravity(Gravity.CENTER);
         target.setTextSize(24);
@@ -65,5 +72,55 @@ public final class DropReceiverActivity extends Activity {
                 default: return false;
             }
         });
+    }
+    @android.annotation.TargetApi(31)
+    private void setupRichReceiver(boolean accepts) {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(24, 80, 24, 24);
+        TextView status = new TextView(this);
+        status.setText("RICH RECEIVER READY");
+        status.setTextSize(20);
+        EditText editor = new EditText(this);
+        editor.setHint("IMAGE EDITOR");
+        editor.setContentDescription("Controlled image editor");
+        editor.setMinLines(2);
+        // Keep the receiver's focused editor visible and deterministic in the emulator.
+        editor.setShowSoftInputOnFocus(false);
+        layout.addView(status);
+        layout.addView(editor);
+        setContentView(layout);
+        editor.setOnReceiveContentListener(new String[]{"image/*"}, (view, payload) -> {
+            if (!accepts) {
+                status.setText("RICH IMAGE REJECTED");
+                return payload;
+            }
+            if (payload.getClip().getItemCount() != 1 || payload.getClip().getItemAt(0).getUri() == null) {
+                status.setText("RICH URI MISSING");
+                return payload;
+            }
+            try (InputStream input = getContentResolver().openInputStream(payload.getClip().getItemAt(0).getUri())) {
+                Bitmap bitmap = BitmapFactory.decodeStream(input);
+                if (bitmap == null) {
+                    status.setText("RICH IMAGE UNREADABLE");
+                    return payload;
+                }
+                boolean valid = bitmap.getWidth() == 48 && bitmap.getHeight() == 32 &&
+                    bitmap.getPixel(0, 0) == Color.MAGENTA;
+                bitmap.recycle();
+                if (!valid) {
+                    status.setText("RICH IMAGE CONTENT MISMATCH");
+                    return payload;
+                }
+                received++;
+                status.setText("RICH RECEIVED " + received + " 48x32");
+                return null;
+            } catch (Exception error) {
+                status.setText("RICH READ FAILED " + error.getClass().getSimpleName());
+                return payload;
+            }
+        });
+        editor.requestFocus();
+        editor.setSelection(0);
     }
 }
