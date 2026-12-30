@@ -289,7 +289,9 @@ class DropPipelineTest {
         controller.move(40f, 60f)
         assertEquals(target, highlighted)
         current = null
-        assertEquals(null, controller.takeRequest())
+        val refused = controller.takeRequest()
+        assertEquals(null, refused?.target)
+        assertFalse(requireNotNull(refused).evidence.safeDestination)
         assertEquals(null, highlighted)
         current = target
         controller.begin(request().image, "image/png")
@@ -474,9 +476,81 @@ class DropPipelineTest {
         assertTrue(com.redbolt.screenshot.handler.ScreenshotPreferences(context).isStackCaptured(uri))
     }
 
+    @Test fun unchangedKeyboardChipCannotBeMistakenForNewClipboardImage() {
+        assertFalse(freshKeyboardChip(inOriginalBaseline = true, priorDisappeared = false))
+        assertTrue(freshKeyboardChip(inOriginalBaseline = false, priorDisappeared = false))
+        assertTrue(freshKeyboardChip(inOriginalBaseline = true, priorDisappeared = true))
+    }
+
+    @Test fun unknownCaretIsMethodSpecificAndSelectedTextAlwaysBlocks() {
+        val unknown = caretEvidence(-1, -1, false)
+        assertEquals(CaretEvidence.UNKNOWN, unknown)
+        assertFalse(methodAllowsCaret(DropMethodIds.SMART, unknown, true))
+        assertFalse(methodAllowsCaret(DropMethodIds.IME, unknown))
+        assertTrue(methodAllowsCaret(DropMethodIds.IME, unknown, true))
+        assertTrue(methodAllowsCaret(DropMethodIds.GESTURE, unknown, true))
+        for (id in DropMethodIds.TARGET_METHODS)
+            assertFalse(methodAllowsCaret(id, caretEvidence(1, 3, false), true))
+    }
+
+    @Test fun unresolvedForegroundDragNeverCopiesOrSharesWithoutEvidence() {
+        val clipboard = FakeMethod("clipboard", DropOutcome.COPIED, false)
+        val share = FakeMethod("share", DropOutcome.SHARE_STARTED, false)
+        val unresolved = request(null).copy(evidence = DropEvidence("drag", 50f, 60f, "test.receiver", 1,
+            "No editor exposed", safeDestination = true, allowIndependent = false))
+        val result = DropPipeline(mapOf(clipboard.id to clipboard, share.id to share), FakeVerifier(DropOutcome.SUCCESS), RecordingDiagnostics())
+            .execute(context, unresolved, listOf("share", "clipboard"))
+        assertEquals(DropOutcome.UNSUPPORTED, result.outcome)
+        assertEquals(0, clipboard.calls)
+        assertEquals(0, share.calls)
+    }
+
+    @Test fun explicitInsertWithoutServiceStillRunsIndependentConfiguredFallback() {
+        val old = TargetAccessRegistry.active
+        TargetAccessRegistry.active = null
+        try {
+            val clipboard = FakeMethod("clipboard", DropOutcome.COPIED, false)
+            val diagnostics = RecordingDiagnostics()
+            val result = DropPipeline(mapOf("smart" to SmartPasteMethod(), "ime" to KeyboardInsertMethod(), "clipboard" to clipboard),
+                FakeVerifier(DropOutcome.SUCCESS), diagnostics).execute(context, request(null), listOf("smart", "ime", "clipboard"))
+            assertEquals(DropOutcome.COPIED, result.outcome)
+            assertEquals(listOf("smart", "ime", "clipboard"), diagnostics.results.map { it.first.methodId })
+            assertEquals(1, clipboard.calls)
+        } finally { TargetAccessRegistry.active = old }
+    }
+
+    @Test fun feedbackTimeoutAndHintsPersistIndependently() {
+        val prefs = com.redbolt.screenshot.handler.ScreenshotPreferences(context)
+        assertTrue(prefs.showUsageHints)
+        prefs.showUsageHints = false
+        assertFalse(com.redbolt.screenshot.handler.ScreenshotPreferences(context).showUsageHints)
+        assertEquals(3_000L, com.redbolt.screenshot.overlay.feedbackKind(DropOutcome.SUCCESS).timeoutMs)
+        assertEquals(10_000L, com.redbolt.screenshot.overlay.feedbackKind(DropOutcome.UNCERTAIN).timeoutMs)
+        assertEquals(null, com.redbolt.screenshot.overlay.FeedbackKind.PROGRESS.timeoutMs)
+        prefs.showUsageHints = true
+    }
+
+    @Test fun captureExportsOnlyStructuralMetadataAndBoundedSession() {
+        val diagnostics = FileDropDiagnostics(context)
+        diagnostics.clear()
+        diagnostics.startCapture()
+        val secret = "content://private/screenshot/secret"
+        val req = request(null).copy(image = Uri.parse(secret))
+        repeat(5) { diagnostics.beginAttempt(req.copy(attemptId = "attempt-$it"), listOf("smart", "clipboard")) }
+        assertFalse(diagnostics.captureActive())
+        val json = diagnostics.report()
+        assertTrue(json.contains("attempt-4"))
+        assertTrue(json.contains("enabledOrder"))
+        assertFalse(json.contains(secret))
+        assertEquals(null, sanitizedIdentifier(secret))
+        assertEquals(null, sanitizedIdentifier("/private/path"))
+        assertEquals("com.example:id/editor", sanitizedIdentifier("com.example:id/editor"))
+        diagnostics.clear()
+    }
+
     private fun request(target: DropTarget? = this.target) = DropRequest(Uri.parse("content://test/image"), "image/png", target)
 
-    private class FakeMethod(override val id: String, private val outcome: DropOutcome) : DropMethod {
+    private class FakeMethod(override val id: String, private val outcome: DropOutcome, override val requiresTarget: Boolean = true) : DropMethod {
         var calls = 0
         override fun execute(context: Context, request: DropRequest): DropResult {
             calls++

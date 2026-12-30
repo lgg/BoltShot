@@ -85,7 +85,19 @@ public final class DropReceiverActivity extends Activity {
         TextView status = new TextView(this);
         status.setText("RICH RECEIVER READY");
         status.setTextSize(20);
-        EditText editor = new EditText(this);
+        final boolean hideCaret = getIntent().getBooleanExtra("hideCaret", false);
+        final boolean hidePaste = getIntent().getBooleanExtra("hidePaste", false);
+        EditText editor = new EditText(this) {
+            @Override public void onInitializeAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(info);
+                if (hideCaret) {
+                    info.setTextSelection(-1, -1);
+                    info.setShowingHintText(false);
+                    info.setText(null);
+                }
+                if (hidePaste) info.removeAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_PASTE);
+            }
+        };
         editor.setHint("IMAGE EDITOR");
         editor.setContentDescription("Controlled image editor");
         editor.setMinLines(2);

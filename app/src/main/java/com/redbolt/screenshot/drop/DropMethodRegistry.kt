@@ -7,19 +7,19 @@ import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.flow.update
 
 private fun missingAccessibility(context: Context): String =
-    if (com.redbolt.screenshot.accessibility.DropAccessibilityService.isEnabled(context))
-        "Smart Drop accessibility is enabled in Android but not connected"
-    else "Smart Drop accessibility is disabled in Android"
+    com.redbolt.screenshot.accessibility.DropAccessibilityService.readiness(context)
 
 class SmartPasteMethod : DropMethod {
     override val id = DropMethodIds.SMART
+    override val handlesMissingTarget = true
     override fun execute(context: Context, request: DropRequest): DropResult {
-        val expected = request.target ?: return DropResult(DropOutcome.UNSUPPORTED, "No verified drop target", id)
         val access = TargetAccessRegistry.active
             ?: return DropResult(DropOutcome.UNSUPPORTED, missingAccessibility(context), id)
-        val attempt = access.pasteImage(expected, request.image, request.mimeType)
+        val expected = request.target ?: return DropResult(DropOutcome.UNSUPPORTED, "No verified editor for Smart Paste", id)
+        val attempt = access.pasteImage(request.copy(target = expected))
             ?: return DropResult(DropOutcome.UNSUPPORTED, "Target service timed out before paste could run", id)
         if (!attempt.dispatched) {
             val reason = attempt.reason ?: "Image copied; paste action unavailable or target changed. Paste manually if desired."
@@ -47,6 +47,7 @@ class ClipboardOnlyMethod : DropMethod {
 
 class NativeDropMethod : DropMethod {
     override val id = DropMethodIds.NATIVE
+    override val requiresTarget = false
     override fun execute(context: Context, request: DropRequest): DropResult =
         DropResult(DropOutcome.UNSUPPORTED, "Native drag must start from a thumbnail gesture", id)
 }
@@ -54,28 +55,37 @@ class NativeDropMethod : DropMethod {
 /** Image chip from a supported, visible input method, never a blind tap. */
 class KeyboardInsertMethod : DropMethod {
     override val id = DropMethodIds.IME
+    override val handlesMissingTarget = true
     override fun execute(context: Context, request: DropRequest): DropResult {
+        val access = TargetAccessRegistry.active
+            ?: return DropResult(DropOutcome.UNSUPPORTED, missingAccessibility(context), id)
         val target = request.target ?: return DropResult(DropOutcome.UNSUPPORTED, "No verified keyboard target", id)
-        return TargetAccessRegistry.active?.alternativePaste(target, request.image, request.mimeType, id)
-            ?: DropResult(DropOutcome.UNSUPPORTED, missingAccessibility(context), id)
+        return access.alternativePaste(request.copy(target = target), id)
     }
 }
 
 class GesturePasteMethod : DropMethod {
     override val id = DropMethodIds.GESTURE
+    override val handlesMissingTarget = true
     override fun execute(context: Context, request: DropRequest): DropResult {
+        val access = TargetAccessRegistry.active
+            ?: return DropResult(DropOutcome.UNSUPPORTED, missingAccessibility(context), id)
         val target = request.target ?: return DropResult(DropOutcome.UNSUPPORTED, "No verified gesture target", id)
-        return TargetAccessRegistry.active?.alternativePaste(target, request.image, request.mimeType, id)
-            ?: DropResult(DropOutcome.UNSUPPORTED, missingAccessibility(context), id)
+        return access.alternativePaste(request.copy(target = target), id)
     }
 }
 
 class ImeCommitMethod : DropMethod {
     override val id = DropMethodIds.IME_COMMIT
+    override val handlesMissingTarget = true
     override fun execute(context: Context, request: DropRequest): DropResult {
-        val target = request.target ?: return DropResult(DropOutcome.UNSUPPORTED, "No verified input connection target", id)
-        return TargetAccessRegistry.active?.alternativePaste(target, request.image, request.mimeType, id)
-            ?: DropResult(DropOutcome.UNSUPPORTED, missingAccessibility(context), id)
+        val access = TargetAccessRegistry.active
+        val target = request.target
+        if (access != null && target != null) return access.alternativePaste(request, id)
+        if (request.evidence.action == "insert")
+            return com.redbolt.screenshot.ime.BoltShotImageKeyboard.commitExplicitRequest(
+                request.evidence.packageName, request.image, request.mimeType)
+        return DropResult(DropOutcome.UNSUPPORTED, "Keyboard commit needs a verified drop target or explicit INSERT", id)
     }
 }
 
@@ -161,38 +171,111 @@ object DropPipelineProvider {
 
 /** Diagnostics are best-effort; a full disk must never change a drop outcome. */
 fun DropDiagnostics.recordSafely(result: DropResult, targetPackage: String?, usedFallback: Boolean) {
-    runCatching { record(result, targetPackage, usedFallback) }
+    runCatching { record(result, targetPackage, usedFallback) }.onFailure { FileDropDiagnostics.reportFailure(it) }
+}
+fun DropDiagnostics.recordAttemptSafely(result: DropResult, request: DropRequest, usedFallback: Boolean) {
+    runCatching { recordAttempt(result, request, usedFallback) }.onFailure { FileDropDiagnostics.reportFailure(it) }
 }
 
+/** Local, bounded diagnostic history. No image URI, payload or editor text is serialized. */
 class FileDropDiagnostics(context: Context) : DropDiagnostics {
-    private val file = android.util.AtomicFile(java.io.File(context.applicationContext.filesDir, "drop-diagnostics.json"))
+    private val app = context.applicationContext
+    private val file = android.util.AtomicFile(java.io.File(app.filesDir, "drop-diagnostics.json"))
     private val lock = locks.computeIfAbsent(file.baseFile.absolutePath) { Any() }
 
-    override fun record(result: DropResult, targetPackage: String?, usedFallback: Boolean) = synchronized(lock) {
-        val now = System.currentTimeMillis()
-        val entries = read().toMutableList()
-        entries += JSONObject().put("at", now).put("method", result.methodId).put("outcome", result.outcome.name)
-            .put("reason", result.reason.take(160)).put("elapsedMs", result.elapsedMs)
-            .put("targetPackage", targetPackage).put("fallback", usedFallback)
-        write(entries.takeLast(MAX_ENTRIES))
+    override fun record(result: DropResult, targetPackage: String?, usedFallback: Boolean) {
+        append(entry(result, targetPackage, usedFallback))
     }
 
-    fun clear() = synchronized(lock) { file.delete() }
+    override fun recordAttempt(result: DropResult, request: DropRequest, usedFallback: Boolean) {
+        append(entry(result, request.target?.packageName ?: request.evidence.packageName, usedFallback)
+            .put("attempt", request.attemptId).put("action", request.evidence.action)
+            .put("phase", when (result.outcome) {
+                DropOutcome.UNSUPPORTED, DropOutcome.FAILED -> "no_insertion_dispatched"
+                DropOutcome.CANCELLED -> "cancelled"
+                DropOutcome.COPIED -> "clipboard_only"
+                DropOutcome.SHARE_STARTED -> "chooser_requested"
+                else -> "dispatched_or_uncertain"
+            }))
+    }
 
-    fun recentDescriptions(limit: Int = 20): List<String> = synchronized(lock) {
+    override fun beginAttempt(request: DropRequest, enabledOrder: List<String>) {
+        val e = request.evidence
+        val report = entry(DropResult(DropOutcome.UNSUPPORTED, e.reason, "request"), e.packageName, false)
+            .put("attempt", request.attemptId).put("action", e.action)
+            .put("phase", "request").put("enabledOrder", JSONArray(enabledOrder))
+            .put("disabledMethods", JSONArray(DropMethodIds.DEFAULT_ORDER.filterNot { it in enabledOrder }))
+            .put("windowId", e.windowId).put("releaseX", e.x?.toDouble()).put("releaseY", e.y?.toDouble())
+            .put("safeDestination", e.safeDestination)
+            .put("service", com.redbolt.screenshot.accessibility.DropAccessibilityService.readiness(app))
+            .put("keyboard", sanitizedIdentifier(android.provider.Settings.Secure.getString(app.contentResolver,
+                android.provider.Settings.Secure.DEFAULT_INPUT_METHOD)))
+        val target = request.target
+        if (target != null) report.put("target", JSONObject().put("windowId", target.windowId)
+            .put("bounds", JSONArray(listOf(target.left, target.top, target.right, target.bottom)))
+            .put("focused", target.focused).put("viewId", sanitizedIdentifier(target.viewId)))
+        if (e.action in setOf("drag", "insert", "native") && claimCapture()) {
+            val tree = runCatching { TargetAccessRegistry.active?.captureDiagnostics(request) }
+                .onFailure { reportFailure(it) }.getOrNull()
+            report.put("capture", tree ?: JSONObject().put("unavailable", "Service disconnected or tree unavailable"))
+        }
+        append(report)
+    }
+
+    private fun entry(result: DropResult, targetPackage: String?, usedFallback: Boolean) =
+        JSONObject().put("at", System.currentTimeMillis()).put("method", result.methodId)
+            .put("outcome", result.outcome.name).put("reason", result.reason.take(240))
+            .put("elapsedMs", result.elapsedMs).put("targetPackage", sanitizedIdentifier(targetPackage)).put("fallback", usedFallback)
+
+    private fun append(entry: JSONObject) = synchronized(lock) {
+        val entries = (read() + entry).takeLast(MAX_ENTRIES).toMutableList()
+        while (entries.size > 1 && entries.sumOf { it.toString().length } > MAX_REPORT_CHARS) entries.removeAt(0)
+        write(entries)
+        changes.update { it + 1 }
+    }
+
+    fun clear() = synchronized(lock) { file.delete(); error.value = null; stopCapture(); changes.update { it + 1 } }
+
+    fun recentDescriptions(limit: Int = 100): List<String> = synchronized(lock) {
         read().takeLast(limit.coerceIn(1, MAX_ENTRIES)).asReversed().map { entry ->
+            val at = java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date(entry.optLong("at")))
             val target = entry.optString("targetPackage").takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()
-            val fallback = if (entry.optBoolean("fallback")) " · fallback" else ""
-            "${entry.optString("method").uppercase()} · ${entry.optString("outcome")} · ${entry.optLong("elapsedMs")} ms$target$fallback · ${entry.optString("reason")}"
+            val fallback = if (entry.optBoolean("fallback")) " · next method" else ""
+            val action = entry.optString("action").takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()
+            val attempt = entry.optString("attempt").takeIf(String::isNotBlank)?.let { " · #${it.take(8)}" }.orEmpty()
+            "$at$action$attempt · ${entry.optString("method").uppercase()} · ${entry.optString("outcome")} · ${entry.optLong("elapsedMs")} ms$target$fallback\n${entry.optString("reason")}"
         }
     }
 
-    private fun read(): List<JSONObject> = runCatching {
-        val array = JSONArray(file.readFully().toString(Charsets.UTF_8))
-        val now = System.currentTimeMillis()
-        (0 until array.length()).mapNotNull(array::optJSONObject)
-            .filter { now - it.optLong("at", 0) in 0..RETENTION_MS }.takeLast(MAX_ENTRIES)
-    }.getOrDefault(emptyList())
+    fun report(): String = synchronized(lock) {
+        JSONObject().put("schema", 2).put("generatedAt", System.currentTimeMillis())
+            .put("appVersion", app.packageManager.getPackageInfo(app.packageName, 0).versionName)
+            .put("androidSdk", android.os.Build.VERSION.SDK_INT)
+            .put("service", com.redbolt.screenshot.accessibility.DropAccessibilityService.readiness(app))
+            .put("captureActive", captureActive()).put("storageError", error.value)
+            .put("events", JSONArray(read())).toString(2)
+    }
+
+    fun startCapture() = synchronized(captureLock) {
+        captureUntil = SystemClock.elapsedRealtime() + 5 * 60_000L
+        remaining = 5
+        changes.update { it + 1 }
+    }
+    fun stopCapture() = synchronized(captureLock) { captureUntil = 0; remaining = 0; changes.update { it + 1 } }
+    fun captureActive(): Boolean = synchronized(captureLock) { remaining > 0 && SystemClock.elapsedRealtime() < captureUntil }
+    private fun claimCapture(): Boolean = synchronized(captureLock) {
+        if (!captureActive()) false else { remaining--; changes.update { it + 1 }; true }
+    }
+
+    private fun read(): List<JSONObject> {
+        if (!file.baseFile.exists() && !java.io.File(file.baseFile.path + ".bak").exists()) return emptyList()
+        return try {
+            val array = JSONArray(file.readFully().toString(Charsets.UTF_8))
+            val now = System.currentTimeMillis()
+            (0 until array.length()).mapNotNull(array::optJSONObject)
+                .filter { now - it.optLong("at", 0) in 0..RETENTION_MS }.takeLast(MAX_ENTRIES)
+        } catch (e: Exception) { reportFailure(e); emptyList() }
+    }
 
     private fun write(entries: List<JSONObject>) {
         val stream = file.startWrite()
@@ -207,7 +290,22 @@ class FileDropDiagnostics(context: Context) : DropDiagnostics {
 
     companion object {
         private val locks = ConcurrentHashMap<String, Any>()
+        val changes = kotlinx.coroutines.flow.MutableStateFlow(0L)
+        val error = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+        private val captureLock = Any()
+        private var captureUntil = 0L
+        private var remaining = 0
         private const val MAX_ENTRIES = 100
+        private const val MAX_REPORT_CHARS = 140_000
         private const val RETENTION_MS = 7L * 24L * 60L * 60L * 1000L
+        fun reportFailure(e: Throwable) { error.value = "Diagnostic storage failed: ${e.javaClass.simpleName}" }
     }
 }
+
+/** Only framework-shaped identifiers, never free-form labels or unique IDs. */
+fun sanitizedIdentifier(value: String?): String? =
+    value?.takeIf { it.length in 1..160 && (
+        it.matches(Regex("[A-Za-z0-9_$]+(\\.[A-Za-z0-9_$]+)+")) ||
+        it.matches(Regex("[A-Za-z0-9_.]+:id/[A-Za-z0-9_]+")) ||
+        it.matches(Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+/[A-Za-z0-9_.$]+"))
+    ) }

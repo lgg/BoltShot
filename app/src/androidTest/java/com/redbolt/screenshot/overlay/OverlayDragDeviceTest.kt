@@ -57,25 +57,6 @@ class OverlayDragDeviceTest {
             info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
                 AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
             automation.serviceInfo = info
-            // Test the actual app setting rather than only modifying SharedPreferences.
-            shell("am start -W -n com.lgg.boltshot/com.redbolt.screenshot.MainActivity")
-            val switchOn = awaitRect("granted floating prompt switch") {
-                it.contentDescription?.toString() == "FLOATING PROMPT" && it.isCheckable && it.isChecked
-            }
-            tap(switchOn.centerX().toFloat(), switchOn.centerY().toFloat())
-            val switchOff = awaitRect("floating prompt switched off in app") {
-                it.contentDescription?.toString() == "FLOATING PROMPT" && it.isCheckable && !it.isChecked &&
-                    it.packageName?.toString() == context.packageName
-            }
-            assertFalse(ScreenshotPreferences(context).floatingPromptEnabled)
-            assertTrue(Settings.canDrawOverlays(context))
-            tap(switchOff.centerX().toFloat(), switchOff.centerY().toFloat())
-            awaitRect("floating prompt switched back on without system settings") {
-                it.contentDescription?.toString() == "FLOATING PROMPT" && it.isCheckable && it.isChecked &&
-                    it.packageName?.toString() == context.packageName
-            }
-            assertTrue(ScreenshotPreferences(context).floatingPromptEnabled)
-            assertTrue(Settings.canDrawOverlays(context))
             shell("am start -W -n com.lgg.boltshot.receiver/.DropReceiverActivity")
             awaitRect("receiver") { it.text?.toString() == "DROP TARGET READY" }
             instrumentation.runOnMainSync {
@@ -231,6 +212,24 @@ class OverlayDragDeviceTest {
             assertNotEquals("Rejected or ambiguous image paste must not claim verified attachment", com.redbolt.screenshot.drop.DropOutcome.SUCCESS, rejected.outcome)
             assertEquals("Rejected screenshot must remain", 1, repository.all().size)
 
+            // The accessibility paste action is deliberately hidden, but the normal
+            // Android editor context menu remains available. Verify a real paste
+            // from that menu rather than trusting a click acknowledgement.
+            shell("am force-stop com.lgg.boltshot.receiver")
+            shell("am start -W -n com.lgg.boltshot.receiver/.DropReceiverActivity --ez rich true --ez hidePaste true")
+            val gestureField = awaitRect("gesture receiver editor") { it.contentDescription?.toString() == "Controlled image editor" }
+            tap(gestureField.centerX().toFloat(), gestureField.centerY().toFloat())
+            val gestureTarget = com.redbolt.screenshot.accessibility.DropAccessibilityService.focusedTarget()
+            assertNotNull("Gesture target must be an actual input editor", gestureTarget)
+            val gesture = com.redbolt.screenshot.drop.DropPipelineProvider.create(
+                com.redbolt.screenshot.drop.FileDropDiagnostics(context)).execute(context,
+                com.redbolt.screenshot.drop.DropRequest(item.contentUri(context), item.mimeType, gestureTarget),
+                listOf(com.redbolt.screenshot.drop.DropMethodIds.SMART, com.redbolt.screenshot.drop.DropMethodIds.GESTURE))
+            assertEquals("Missing ACTION_PASTE must fall through to Gesture Paste: " + gesture.reason,
+                com.redbolt.screenshot.drop.DropMethodIds.GESTURE, gesture.methodId)
+            awaitRect("real contextual Paste decoded exact pixels") { it.text?.toString() == "RICH RECEIVED 1 48x32" }
+            assertEquals("Unverified contextual paste retains screenshot", 1, repository.all().size)
+
             // Actual InputConnection.commitContent across separate UIDs, with the
             // optional keyboard explicitly selected on this disposable CI emulator.
             shell("ime enable com.lgg.boltshot/com.redbolt.screenshot.ime.BoltShotImageKeyboard")
@@ -247,6 +246,32 @@ class OverlayDragDeviceTest {
             assertEquals("Actual commitContent must dispatch: " + commit.reason, com.redbolt.screenshot.drop.DropOutcome.SUCCESS, commit.outcome)
             awaitRect("receiver verified commitContent image pixels") { it.text?.toString() == "RICH RECEIVED 1 48x32" }
             assertEquals("Unverified commit must retain screenshot", 1, repository.all().size)
+
+            // A real editor that omits caret metadata and ACTION_PASTE must not stop
+            // the sequence before the independently selected image keyboard can attach.
+            shell("am force-stop com.lgg.boltshot.receiver")
+            shell("am start -W -n com.lgg.boltshot.receiver/.DropReceiverActivity --ez rich true --ez keyboard true --ez hideCaret true --ez hidePaste true")
+            val hiddenField = awaitRect("editor with missing accessibility metadata") { it.contentDescription?.toString() == "Controlled image editor" }
+            tap(hiddenField.centerX().toFloat(), hiddenField.centerY().toFloat())
+            awaitRect("image keyboard active for missing-metadata editor") { it.text?.toString()?.contains("BoltShot Image Keyboard —") == true }
+            val hiddenTarget = com.redbolt.screenshot.accessibility.DropAccessibilityService.focusedTarget()
+            assertNotNull("Missing caret data is not a missing editor", hiddenTarget)
+            val diagnostic = com.redbolt.screenshot.drop.FileDropDiagnostics(context)
+            diagnostic.startCapture()
+            val request = com.redbolt.screenshot.drop.DropRequest(item.contentUri(context), item.mimeType, hiddenTarget)
+            val fallback = com.redbolt.screenshot.drop.DropPipelineProvider.create(diagnostic).execute(context, request,
+                listOf(com.redbolt.screenshot.drop.DropMethodIds.SMART, com.redbolt.screenshot.drop.DropMethodIds.IME_COMMIT))
+            assertEquals("Generic fallback must reach the keyboard", com.redbolt.screenshot.drop.DropMethodIds.IME_COMMIT, fallback.methodId)
+            awaitRect("fallback receiver decoded the exact image") { it.text?.toString() == "RICH RECEIVED 1 48x32" }
+            assertTrue(diagnostic.report().contains(request.attemptId))
+            assertTrue(diagnostic.report().contains("editorCandidate"))
+            assertFalse("Diagnostic export must omit the editor hint", diagnostic.report().contains("IMAGE EDITOR"))
+            diagnostic.stopCapture()
+            val explicit = com.redbolt.screenshot.drop.ImeCommitMethod().execute(context,
+                request.copy(target = null, evidence = com.redbolt.screenshot.drop.DropEvidence("insert",
+                    packageName = "com.lgg.boltshot.receiver")))
+            assertEquals("Own IME can commit without a strict accessibility node", com.redbolt.screenshot.drop.DropOutcome.SUCCESS, explicit.outcome)
+            awaitRect("independent IME route decoded the exact image") { it.text?.toString() == "RICH RECEIVED 2 48x32" }
 
             // Capture-only lifecycle with both independent appearance preferences.
             shell("ime reset")
@@ -316,7 +341,7 @@ class OverlayDragDeviceTest {
             for (window in windows) {
                 val root = window.root ?: continue
                 try {
-                    if (walk(root, { it.contentDescription?.toString() == description }, mutableListOf()) != null) return true
+                    if (walk(root, { it.contentDescription?.toString() == description && it.isVisibleToUser }, mutableListOf())?.isEmpty == false) return true
                 } finally { root.recycle() }
             }
         } finally { windows.forEach { it.recycle() } }

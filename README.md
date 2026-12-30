@@ -163,3 +163,23 @@ BoltShot is **free and open source software**.
 - **App source code:** [MIT License](LICENSE) — use, modify, and redistribute with attribution.
 - **Fonts:** [Doto](https://fonts.google.com/specimen/Doto) and [Roboto Mono](https://fonts.google.com/specimen/Roboto+Mono) are under the [SIL Open Font License 1.1](https://openfontlicense.org).
 - **Android libraries** (AndroidX, Compose, etc.) are used under their respective licenses.
+
+
+### Settings and troubleshooting (v1.8)
+
+Settings are organized into **General**, **Widget**, **Insertion**, **Diagnostics**, and **About**.
+In Widget, choose the floating appearance and turn off **Show usage hints** once familiar with the stack;
+progress and errors remain visible, with completed feedback lasting 3 seconds and errors 10 seconds.
+
+In Insertion, drag the six-dot handle to reorder the seven methods. Disable methods independently.
+Native drag needs first enabled priority while the pointer is down; INSERT cannot start native drag.
+An unavailable method advances to the next configured eligible method; an ambiguous paste or native
+drop stops to avoid duplicate images. Clipboard and Share are not attachment confirmation.
+
+If Android says accessibility is enabled but BoltShot is not connected, open Android Accessibility,
+toggle the BoltShot Smart Drop service off/on, and return. Android owns the service binding.
+For a reproducible insertion problem, open **Diagnostics → Start diagnostic capture**, reproduce in the
+receiving app, then return and select **Export sanitized JSON** (or Copy sanitized report). Capture
+is limited to five attempts / five minutes and ends on process restart; no message text, image pixels,
+clipboard payloads or private screenshot URI are exported. Review the report before sharing.
+See [Smart Screenshot Drop](docs/smart-screenshot-drop.md) for the method-specific constraints.

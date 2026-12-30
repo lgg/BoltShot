@@ -10,38 +10,58 @@ class DropPipeline(
     private val diagnostics: DropDiagnostics,
 ) {
     fun execute(context: Context, request: DropRequest, enabledOrder: List<String>): DropResult {
+        runCatching { diagnostics.beginAttempt(request, enabledOrder) }.onFailure { FileDropDiagnostics.reportFailure(it) }
+        if (!request.evidence.safeDestination) return result(DropOutcome.CANCELLED, request.evidence.reason, "custom").also {
+            diagnostics.recordAttemptSafely(it, request, false)
+        }
         if (enabledOrder.isEmpty()) return result(DropOutcome.UNSUPPORTED, "No insertion methods are enabled", "none").also {
-            diagnostics.recordSafely(it, request.target?.packageName, false)
+            diagnostics.recordAttemptSafely(it, request, false)
         }
         val ordered = enabledOrder.distinct()
+        var retainedTarget = request.target
         for ((index, id) in ordered.withIndex()) {
             val method = methods[id]
             if (method == null) {
                 val unsupported = DropResult(DropOutcome.UNSUPPORTED, "Unknown insertion method", id)
                 val fallback = index < ordered.lastIndex
-                diagnostics.recordSafely(unsupported, request.target?.packageName, fallback)
+                diagnostics.recordAttemptSafely(unsupported, request, fallback)
                 if (fallback) continue
                 return unsupported
             }
-            if (method.requiresTarget && request.target == null) {
+            if (request.evidence.observedAtMs > 0 && retainedTarget != null && id in setOf(DropMethodIds.SHARE, DropMethodIds.CLIPBOARD) &&
+                runCatching { retainedTarget?.let { TargetAccessRegistry.active?.stillMatches(it) } }.getOrNull() != true) {
+                val refused = DropResult(DropOutcome.CANCELLED, "Original editor or service changed; no further insertion", id)
+                diagnostics.recordAttemptSafely(refused, request, false)
+                return refused
+            }
+            if (!request.evidence.allowIndependent && id in setOf(DropMethodIds.SHARE, DropMethodIds.CLIPBOARD)) {
+                val refused = DropResult(DropOutcome.UNSUPPORTED, "No verified destination; independent method not authorized by this drag", id)
+                diagnostics.recordAttemptSafely(refused, request, index < ordered.lastIndex)
+                if (index < ordered.lastIndex) continue
+                return refused
+            }
+            if (method.requiresTarget && retainedTarget == null) retainedTarget =
+                runCatching { TargetAccessRegistry.active?.resolveRequest(request) }.getOrNull()
+            val actual = request.copy(target = retainedTarget)
+            if (method.requiresTarget && actual.target == null && !method.handlesMissingTarget) {
                 val unsupported = DropResult(DropOutcome.UNSUPPORTED, "No verified image target was detected", id)
                 val fallback = index < ordered.lastIndex
-                diagnostics.recordSafely(unsupported, null, fallback)
+                diagnostics.recordAttemptSafely(unsupported, request, fallback)
                 if (fallback) continue
                 return unsupported
             }
             val start = SystemClock.elapsedRealtime()
-            val raw = runCatching { method.execute(context, request) }
+            val raw = runCatching { method.execute(context, actual) }
                 .getOrElse { DropResult(DropOutcome.UNCERTAIN, "Insertion method threw ${it.javaClass.simpleName}", id) }
             val checked = if (raw.outcome == DropOutcome.SUCCESS) {
-                runCatching { verifier.verify(context, request, id, start) }
+                runCatching { verifier.verify(context, actual, id, start) }
                     .getOrElse { DropResult(DropOutcome.UNCERTAIN, "Result verifier failed: ${it.javaClass.simpleName}", id) }
             } else raw
             val timed = checked.takeIf { it.elapsedMs > 0 }
                 ?: checked.copy(elapsedMs = SystemClock.elapsedRealtime() - start)
             val fallback = index < ordered.lastIndex &&
                 (timed.outcome == DropOutcome.FAILED || timed.outcome == DropOutcome.UNSUPPORTED)
-            diagnostics.recordSafely(timed, request.target?.packageName, fallback)
+            diagnostics.recordAttemptSafely(timed, actual, fallback)
             when (timed.outcome) {
                 DropOutcome.SUCCESS, DropOutcome.UNCERTAIN, DropOutcome.CANCELLED, DropOutcome.COPIED, DropOutcome.SHARE_STARTED -> return timed
                 DropOutcome.FAILED, DropOutcome.UNSUPPORTED -> if (!fallback) return timed

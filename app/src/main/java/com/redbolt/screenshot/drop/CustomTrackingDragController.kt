@@ -29,7 +29,8 @@ class CustomTrackingDragController(
     override fun takeRequest(): DropRequest? {
         val uri = image ?: return null
         val fresh = lastPoint?.let { detector.targetAtRelease(it.first, it.second) }
-        val request = fresh?.let { DropRequest(uri, mimeType, it) }
+        val point = lastPoint
+        val request = point?.let { DropRequest(uri, mimeType, fresh, detector.releaseEvidence(it.first, it.second, fresh)) }
         cancel()
         return request
     }

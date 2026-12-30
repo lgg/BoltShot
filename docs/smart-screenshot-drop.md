@@ -39,3 +39,37 @@ BoltShot has its own permanent Android release key, established before the first
 The public certificate SHA-256 fingerprint is `79c01cbe0bf8eb7488ce4937211b26d26b066ca048c332b7e8925670190b9b01`. A protected owner-profile recovery bundle was created under `%LOCALAPPDATA%\LGG\AndroidSigningCloud\boltshot`; keep an encrypted offline backup of this folder. If the cloud secret is ever removed, restore the original bundle, not a new key. Never paste the bundle into an issue, commit it, upload it as an artifact, or use the tracked debug keystore. GitHub Secrets cannot be read back.
 
 Once signing is configured, if the original successful PR CI artifact is still retained, run **Android stable release** on `main`. If it has expired, run **Android CI** manually on `main` once; after it passes, run **Android stable release** on `main` within one day. The release workflow accepts only a successful CI artifact from the exact merged candidate (or a manual CI run on its exact main commit). It does not rebuild during publication. The release stays stable, latest, and uses the fixed names `BoltShot.apk` and `BoltShot.zip`.
+
+
+## v1.8 generic route and diagnostic behavior
+
+The release point and window evidence survive strict editor lookup failure. A foreground application
+with unresolved input is recorded and independently rechecked; a drag lacking evidenced destination
+never opens Share or writes a clipboard-only fallback. Explicit INSERT can execute independently
+configured Share/Clipboard without accessibility. Password or sensitive branches, known selections,
+and changes to the original target are not safe automatic-paste destinations. Null caret metadata
+is not itself a selection. Smart Paste skips a missing caret/empty-editor signal before dispatch;
+keyboard and gesture routes can establish an input caret with a single revalidated tap and check
+their own prerequisites. The optional BoltShot keyboard checks the current input connection and
+advertised MIME. Gesture Paste checks the actual context menu and avoids selected text; a menu
+which cannot be safely resolved remains a manual clipboard outcome. Gboard suggestions require an
+identified fresh image chip; unchanged legacy suggestions without evidence of replacement are not
+clicked. This is intentionally not an app-specific adapter and does not guarantee attachment in an
+arbitrary receiver. A generic image-node increase or a dispatched action remains UNCERTAIN.
+
+Diagnostics records request ID, enabled/disabled methods, result and fallback, foreground window,
+release coordinates, actual service lifecycle and a bounded opt-in window/node snapshot. Structural
+capture is limited to five user attempts in five minutes, at most 12 windows and 220 nodes per
+snapshot. Sensitive branches are redacted; labels, text, hint contents, selected text, unique IDs,
+private URIs, and image pixels are not serialized. Reports are local and excluded from backup; use
+the system document chooser to export, or explicit Copy. No automatic uploads. Logs retain up to
+100 events for seven days within the report size limit. Android connection and system permission are
+separate states. Disable/re-enable the service in Android settings if it is enabled but unbound.
+Physical Telegram/ChatGPT/Gboard behavior remains a separate acceptance exercise in #11.
+
+An explicitly selected and visible BoltShot Image Keyboard can also handle a deliberate INSERT
+without a strict accessibility node: it owns the actual input connection and checks the editor
+package, current selection and MIME before committing. This does not authorize an unresolved drag.
+During sequential fallback, an unchanged clip written earlier in the same attempt is reused, along
+with its pre-write keyboard baseline; a genuinely new suggestion is not misclassified as stale
+simply because Smart Paste prepared the clipboard first.
