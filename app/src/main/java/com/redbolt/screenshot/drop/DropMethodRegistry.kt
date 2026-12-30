@@ -8,12 +8,17 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
+private fun missingAccessibility(context: Context): String =
+    if (com.redbolt.screenshot.accessibility.DropAccessibilityService.isEnabled(context))
+        "Smart Drop accessibility is enabled in Android but not connected"
+    else "Smart Drop accessibility is disabled in Android"
+
 class SmartPasteMethod : DropMethod {
     override val id = DropMethodIds.SMART
     override fun execute(context: Context, request: DropRequest): DropResult {
         val expected = request.target ?: return DropResult(DropOutcome.UNSUPPORTED, "No verified drop target", id)
         val access = TargetAccessRegistry.active
-            ?: return DropResult(DropOutcome.UNSUPPORTED, "Accessibility target service is unavailable", id)
+            ?: return DropResult(DropOutcome.UNSUPPORTED, missingAccessibility(context), id)
         val attempt = access.pasteImage(expected, request.image, request.mimeType)
             ?: return DropResult(DropOutcome.UNSUPPORTED, "Target service timed out before paste could run", id)
         if (!attempt.dispatched) {
@@ -52,7 +57,7 @@ class KeyboardInsertMethod : DropMethod {
     override fun execute(context: Context, request: DropRequest): DropResult {
         val target = request.target ?: return DropResult(DropOutcome.UNSUPPORTED, "No verified keyboard target", id)
         return TargetAccessRegistry.active?.alternativePaste(target, request.image, request.mimeType, id)
-            ?: DropResult(DropOutcome.UNSUPPORTED, "Smart Drop accessibility service is not connected", id)
+            ?: DropResult(DropOutcome.UNSUPPORTED, missingAccessibility(context), id)
     }
 }
 
@@ -61,7 +66,7 @@ class GesturePasteMethod : DropMethod {
     override fun execute(context: Context, request: DropRequest): DropResult {
         val target = request.target ?: return DropResult(DropOutcome.UNSUPPORTED, "No verified gesture target", id)
         return TargetAccessRegistry.active?.alternativePaste(target, request.image, request.mimeType, id)
-            ?: DropResult(DropOutcome.UNSUPPORTED, "Smart Drop accessibility service is not connected", id)
+            ?: DropResult(DropOutcome.UNSUPPORTED, missingAccessibility(context), id)
     }
 }
 
@@ -70,7 +75,7 @@ class ImeCommitMethod : DropMethod {
     override fun execute(context: Context, request: DropRequest): DropResult {
         val target = request.target ?: return DropResult(DropOutcome.UNSUPPORTED, "No verified input connection target", id)
         return TargetAccessRegistry.active?.alternativePaste(target, request.image, request.mimeType, id)
-            ?: DropResult(DropOutcome.UNSUPPORTED, "Smart Drop accessibility service is not connected", id)
+            ?: DropResult(DropOutcome.UNSUPPORTED, missingAccessibility(context), id)
     }
 }
 
@@ -89,7 +94,7 @@ class ShareImageMethod : DropMethod {
         val chooser = android.content.Intent.createChooser(intent, null).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
         return try {
             context.startActivity(chooser)
-            DropResult(DropOutcome.UNCERTAIN, "Share chooser requested; select a recipient. Attachment is not verified.", id)
+            DropResult(DropOutcome.SHARE_STARTED, "Share chooser requested; select a recipient. Attachment is not verified.", id)
         } catch (_: android.content.ActivityNotFoundException) {
             DropResult(DropOutcome.UNSUPPORTED, "No compatible Android share chooser", id)
         }

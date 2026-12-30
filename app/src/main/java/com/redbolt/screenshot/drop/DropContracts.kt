@@ -5,7 +5,7 @@ import android.net.Uri
 import android.view.View
 
 /** A result is deliberately richer than a Boolean: only SUCCESS may remove a stack item. */
-enum class DropOutcome { SUCCESS, FAILED, UNSUPPORTED, UNCERTAIN, CANCELLED, COPIED }
+enum class DropOutcome { SUCCESS, FAILED, UNSUPPORTED, UNCERTAIN, CANCELLED, COPIED, SHARE_STARTED }
 
 data class DropResult(
     val outcome: DropOutcome,
@@ -40,15 +40,32 @@ data class PasteAttempt(
     val reason: String? = null,
 )
 
-fun sameDropTarget(a: DropTarget, b: DropTarget): Boolean {
+/** A resource id alone is not unique. Only callers that proved uniqueness may
+ * accept a moved resource-id match; direct input focus must also overlap. */
+fun sameDropTarget(a: DropTarget, b: DropTarget, uniqueResourceMatch: Boolean = false): Boolean {
     if (!a.editable || !b.editable || a.windowId != b.windowId || a.packageName != b.packageName) return false
-    if (a.uniqueId != null && b.uniqueId != null) return a.uniqueId == b.uniqueId
-    if (a.viewId != null) return b.viewId == a.viewId // caller requires a unique match in this window
+    if (a.uniqueId != null || b.uniqueId != null) return a.uniqueId != null && a.uniqueId == b.uniqueId
+    if (a.viewId != b.viewId) return false
+    if (a.viewId != null && uniqueResourceMatch) return true
     val overlap = (minOf(a.right, b.right) - maxOf(a.left, b.left)).coerceAtLeast(0).toLong() *
         (minOf(a.bottom, b.bottom) - maxOf(a.top, b.top)).coerceAtLeast(0)
     val smaller = minOf((a.right - a.left).toLong() * (a.bottom - a.top),
         (b.right - b.left).toLong() * (b.bottom - b.top))
     return smaller > 0 && overlap * 2 >= smaller
+}
+
+/** Do not inspect draft contents to decide whether an automatic action may replace text. */
+fun safeCaret(start: Int, end: Int, showingHint: Boolean): Boolean =
+    (start >= 0 && end >= 0 && start == end) || (start == -1 && end == -1 && showingHint)
+
+/** Some virtual editors report password input type without isPassword. */
+fun isPasswordInputType(inputType: Int): Boolean {
+    val cls = inputType and android.text.InputType.TYPE_MASK_CLASS
+    val variation = inputType and android.text.InputType.TYPE_MASK_VARIATION
+    return (cls == android.text.InputType.TYPE_CLASS_TEXT && variation in setOf(
+        android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD, android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
+        android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD)) ||
+        (cls == android.text.InputType.TYPE_CLASS_NUMBER && variation == android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD)
 }
 
 /** Target implementations can be replaced without coupling them to the stack UI. */

@@ -229,7 +229,7 @@ class MainActivity : ComponentActivity() {
                             selected = alwaysShowStack,
                             onClick = { setAlwaysShow(true) },
                         )
-                        if (!alwaysShowStack) {
+                        run {
                             Spacer(modifier = Modifier.height(8.dp))
                             SettingRow(
                                 title = getString(R.string.stack_expand_on_capture_title),
@@ -291,6 +291,7 @@ class MainActivity : ComponentActivity() {
                                     onClick = {
                                         selectedTheme = theme
                                         app.preferences.themeId = theme
+                                    ScreenshotOverlay.refreshStack()
                                     },
                                     modifier = Modifier.weight(1f),
                                 )
@@ -317,8 +318,7 @@ class MainActivity : ComponentActivity() {
                         onCheckedChange = {
                             floatingStackEnabled = it
                             app.preferences.floatingStackEnabled = it
-                            if (it) { ScreenshotOverlay.resetDismissed(); syncMonitorState() }
-                            else ScreenshotOverlay.hide(this@MainActivity)
+                            if (it) { ScreenshotOverlay.resetDismissed(this@MainActivity); syncMonitorState() } else ScreenshotOverlay.hide(this@MainActivity)
                         },
                     )
                     if (floatingStackEnabled) {
@@ -737,7 +737,7 @@ class MainActivity : ComponentActivity() {
             floatingPromptEnabled = hasOverlayPermission
             app.preferences.floatingPromptEnabled = floatingPromptEnabled
             if (floatingPromptEnabled) {
-                ScreenshotOverlay.resetDismissed()
+                ScreenshotOverlay.resetDismissed(this@MainActivity)
                 if (showStackAfterGrant) ScreenshotOverlay.ensureStack(this)
             }
             showStackAfterGrant = false
@@ -788,20 +788,21 @@ class MainActivity : ComponentActivity() {
         if (enabled && !hasOverlayPermission) {
             floatingPromptEnabled = false
             app.preferences.floatingPromptEnabled = false
+            ScreenshotOverlay.hide(this)
             awaitingOverlayGrant = true
             runCatching { openOverlaySettings() }.onFailure { awaitingOverlayGrant = false; showStackAfterGrant = false }
             return
         }
         floatingPromptEnabled = enabled
         app.preferences.floatingPromptEnabled = enabled
-        if (enabled) ScreenshotOverlay.resetDismissed() else ScreenshotOverlay.hide(this)
+        if (enabled) ScreenshotOverlay.resetDismissed(this@MainActivity) else ScreenshotOverlay.hide(this)
         syncMonitorState()
     }
 
     private fun setAlwaysShow(enabled: Boolean) {
         alwaysShowStack = enabled
         app.preferences.alwaysShowStack = enabled
-        ScreenshotOverlay.resetDismissed()
+        ScreenshotOverlay.resetDismissed(this@MainActivity)
         if (enabled) syncMonitorState() else ScreenshotOverlay.hide(this)
     }
 

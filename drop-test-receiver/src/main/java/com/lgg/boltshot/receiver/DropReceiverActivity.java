@@ -86,7 +86,9 @@ public final class DropReceiverActivity extends Activity {
         editor.setContentDescription("Controlled image editor");
         editor.setMinLines(2);
         // Keep the receiver's focused editor visible and deterministic in the emulator.
-        editor.setShowSoftInputOnFocus(false);
+        boolean keyboard = getIntent().getBooleanExtra("keyboard", false);
+        editor.setShowSoftInputOnFocus(keyboard);
+        if (keyboard) getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
         layout.addView(status);
         layout.addView(editor);
         setContentView(layout);

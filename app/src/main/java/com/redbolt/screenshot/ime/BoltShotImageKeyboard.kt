@@ -54,13 +54,25 @@ class BoltShotImageKeyboard : InputMethodService() {
     }
 
     /** Must be called on the main thread, after the accessibility target is independently verified. */
-    fun commitImage(expectedPackage: String, uri: Uri, mimeType: String): DropResult {
+    fun commitImage(expectedPackage: String, expectedViewId: String?, uri: Uri, mimeType: String): DropResult {
         fun result(outcome: DropOutcome, reason: String) = DropResult(outcome, reason, DropMethodIds.IME_COMMIT)
         val info = currentInputEditorInfo
         val connection = currentInputConnection
         if (!isInputViewShown || info == null || connection == null || editorPackage != expectedPackage ||
             info.packageName != expectedPackage || expectedPackage.isBlank())
             return result(DropOutcome.UNSUPPORTED, "BoltShot keyboard is not visible for the original editor")
+        if (info.inputType == android.text.InputType.TYPE_NULL ||
+            com.redbolt.screenshot.drop.isPasswordInputType(info.inputType))
+            return result(DropOutcome.CANCELLED, "Input connection is not a safe text editor")
+        // EditorInfo.fieldId, when exposed, must identify the same accessibility resource.
+        if (expectedViewId != null && info.fieldId != View.NO_ID && info.fieldId != 0) {
+            val field = runCatching {
+                val other = packageManager.getResourcesForApplication(expectedPackage)
+                other.getResourceName(info.fieldId)
+            }.getOrNull()
+            if (field != null && field != expectedViewId)
+                return result(DropOutcome.CANCELLED, "Input connection belongs to another field")
+        }
         if (!mimeType.startsWith("image/") || info.contentMimeTypes.orEmpty().none { ClipDescription.compareMimeTypes(mimeType, it) })
             return result(DropOutcome.UNSUPPORTED, "Editor does not advertise this image MIME type to the keyboard")
         ScreenshotRepository(this).protectUri(uri)
