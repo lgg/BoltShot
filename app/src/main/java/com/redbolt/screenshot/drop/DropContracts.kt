@@ -28,7 +28,42 @@ data class DropTarget(
     val uniqueId: String? = null,
 )
 
-data class DropRequest(val image: Uri, val mimeType: String, val target: DropTarget?)
+/** Release evidence is kept even when strict editor matching fails. */
+data class DropEvidence(
+    val action: String = "insert",
+    val x: Float? = null,
+    val y: Float? = null,
+    val packageName: String? = null,
+    val windowId: Int? = null,
+    val reason: String = "Explicit INSERT",
+    val safeDestination: Boolean = true,
+    val observedAtMs: Long = 0,
+    val allowIndependent: Boolean = action == "insert" || safeDestination,
+)
+
+data class DropRequest(
+    val image: Uri, val mimeType: String, val target: DropTarget?,
+    val evidence: DropEvidence = DropEvidence(packageName = target?.packageName, windowId = target?.windowId),
+    val attemptId: String = java.util.UUID.randomUUID().toString(),
+)
+
+enum class CaretEvidence { COLLAPSED, SELECTED, EMPTY_HINT, UNKNOWN }
+fun caretEvidence(start: Int, end: Int, showingHint: Boolean): CaretEvidence = when {
+    start >= 0 && end >= 0 && start != end -> CaretEvidence.SELECTED
+    start >= 0 && start == end -> CaretEvidence.COLLAPSED
+    start == -1 && end == -1 && showingHint -> CaretEvidence.EMPTY_HINT
+    else -> CaretEvidence.UNKNOWN
+}
+fun methodAllowsCaret(method: String, caret: CaretEvidence, establishedByTap: Boolean = false): Boolean =
+    when (caret) {
+        CaretEvidence.SELECTED -> false
+        CaretEvidence.UNKNOWN -> method != DropMethodIds.SMART && establishedByTap
+        else -> true
+    }
+/** The same image-chip identity is not fresh unless it disappeared after our write. */
+fun freshKeyboardChip(inOriginalBaseline: Boolean, priorDisappeared: Boolean): Boolean =
+    !inOriginalBaseline || priorDisappeared
+
 data class PasteAttempt(
     val accepted: Boolean,
     val imageNodeCountBefore: Int,
@@ -72,14 +107,26 @@ fun isPasswordInputType(inputType: Int): Boolean {
 interface TargetDetector {
     fun targetAt(x: Float, y: Float): DropTarget?
     fun targetAtRelease(x: Float, y: Float): DropTarget? = targetAt(x, y)
+    fun releaseEvidence(x: Float, y: Float, target: DropTarget?): DropEvidence =
+        DropEvidence("drag", x, y, target?.packageName, target?.windowId,
+            if (target == null) "No evidenced editor at release" else "Editor at release", target != null,
+            android.os.SystemClock.uptimeMillis())
 }
 
 /** Injectable target service; the stack and pipeline depend on this contract, not AccessibilityService. */
 interface TargetAccess : TargetDetector {
     fun focusedTarget(): DropTarget?
+    fun explicitEvidence(target: DropTarget?): DropEvidence = DropEvidence(packageName = target?.packageName, windowId = target?.windowId)
+    fun resolveRequest(request: DropRequest): DropTarget? = request.target
+    fun stillMatches(target: DropTarget): Boolean = true
+    fun captureDiagnostics(request: DropRequest): org.json.JSONObject? = null
     fun pasteImage(target: DropTarget, uri: Uri, mimeType: String): PasteAttempt?
+    fun pasteImage(request: DropRequest): PasteAttempt? = request.target?.let { pasteImage(it, request.image, request.mimeType) }
     fun alternativePaste(target: DropTarget, uri: Uri, mimeType: String, methodId: String): DropResult =
         DropResult(DropOutcome.UNSUPPORTED, "Alternative paste is unavailable for this target service", methodId)
+    fun alternativePaste(request: DropRequest, methodId: String): DropResult =
+        request.target?.let { alternativePaste(it, request.image, request.mimeType, methodId) }
+            ?: DropResult(DropOutcome.UNSUPPORTED, "No verified target", methodId)
     fun currentImageNodeCount(packageName: String): Int?
     fun lastDragTarget(): DropTarget?
     fun clearLastDragTarget()
@@ -93,6 +140,10 @@ object TargetAccessRegistry {
 object RegisteredTargetDetector : TargetDetector {
     override fun targetAt(x: Float, y: Float): DropTarget? = TargetAccessRegistry.active?.targetAt(x, y)
     override fun targetAtRelease(x: Float, y: Float): DropTarget? = TargetAccessRegistry.active?.targetAtRelease(x, y)
+    override fun releaseEvidence(x: Float, y: Float, target: DropTarget?): DropEvidence =
+        TargetAccessRegistry.active?.releaseEvidence(x, y, target)
+            ?: DropEvidence("drag", x, y, reason = "Accessibility service unavailable; destination cannot be verified",
+                safeDestination = false, observedAtMs = android.os.SystemClock.uptimeMillis())
 }
 
 interface ScreenshotStack {
@@ -140,6 +191,7 @@ interface PointerDragController {
 interface DropMethod {
     val id: String
     val requiresTarget: Boolean get() = true
+    val handlesMissingTarget: Boolean get() = false
     fun execute(context: Context, request: DropRequest): DropResult
 }
 
@@ -171,4 +223,7 @@ interface PostDropAction {
 
 interface DropDiagnostics {
     fun record(result: DropResult, targetPackage: String?, usedFallback: Boolean)
+    fun recordAttempt(result: DropResult, request: DropRequest, usedFallback: Boolean) =
+        record(result, request.target?.packageName ?: request.evidence.packageName, usedFallback)
+    fun beginAttempt(request: DropRequest, enabledOrder: List<String>) {}
 }

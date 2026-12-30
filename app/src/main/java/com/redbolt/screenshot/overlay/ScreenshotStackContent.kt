@@ -8,6 +8,11 @@ import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -56,7 +61,21 @@ fun ScreenshotStackContent(
     val colors = BoltTheme.colors
     val expandedWidth = (LocalConfiguration.current.screenWidthDp - 16).coerceIn(160, 360).dp
     var expanded by remember { mutableStateOf(initiallyExpanded) }
-    var dragStatus by remember { mutableStateOf(context.getString(R.string.stack_drag_hint)) }
+    var feedback by remember { mutableStateOf<StackFeedback?>(null) }
+    var sequence by remember { mutableStateOf(0L) }
+    val hint = context.getString(R.string.stack_drag_hint)
+    val showStatus: (String, FeedbackKind) -> Unit = { message, kind ->
+        sequence++
+        feedback = StackFeedback(message, kind, sequence)
+    }
+    LaunchedEffect(feedback?.sequence) {
+        val current = feedback ?: return@LaunchedEffect
+        val timeout = current.kind.timeoutMs
+        if (timeout != null) {
+            delay(timeout)
+            if (feedback?.sequence == current.sequence) feedback = null
+        }
+    }
     val dragController = remember { NativeImageDragController() }
     val dropSettings = remember { DropSettings(context) }
     val diagnostics = remember { FileDropDiagnostics(context) }
@@ -120,20 +139,20 @@ fun ScreenshotStackContent(
                             },
                         )
                     }, contentAlignment = Alignment.Center) {
-                        Text("⠿", color = colors.textMuted, fontSize = 18.sp)
+                        StackIcon(StackIconKind.GRIP, colors.textMuted)
                     }
                     Column(Modifier.weight(1f)) {
                         Text("STACK", color = colors.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         if (preferences.showStackCounter) Text("${items.size} / ${preferences.stackItemLimit}", color = colors.textMuted, fontSize = 10.sp)
                     }
-                    Box(Modifier.sizeIn(minWidth = 40.dp, minHeight = 48.dp).clickable {
+                    Box(Modifier.size(48.dp).semantics { contentDescription = "Collapse screenshot stack" }.clickable {
                         if (!StackOperation.busy()) expanded = false
-                    }, contentAlignment = Alignment.Center) { Text("⌄", color = colors.textPrimary, fontSize = 20.sp) }
+                    }, contentAlignment = Alignment.Center) { StackIcon(StackIconKind.CHEVRON, colors.textPrimary) }
                 }
                 Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                     .semantics { contentDescription = "Hide screenshot stack" }
                     .clickable { if (!StackOperation.busy()) onDismiss() },
-                    contentAlignment = Alignment.Center) { Text("×", color = colors.textMuted, fontSize = 20.sp) }
+                    contentAlignment = Alignment.Center) { StackIcon(StackIconKind.CLOSE, colors.textPrimary) }
             }
             AnimatedVisibility(visible = expanded) {
                 Column {
@@ -144,7 +163,7 @@ fun ScreenshotStackContent(
                         LazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(newestFirst, key = ScreenshotItem::id) { item ->
                                 ScreenshotThumbnail(item, context, repository, preferences, dragController, dropSettings,
-                                    diagnostics, highlighter, { dragStatus = it }, onItemsChanged, refreshVersion)
+                                    diagnostics, highlighter, showStatus, onItemsChanged, refreshVersion)
                             }
                         }
                         if (items.size > 2) {
@@ -164,8 +183,11 @@ fun ScreenshotStackContent(
                             }
                         }
                     }
-                    Spacer(Modifier.height(6.dp))
-                    Text(dragStatus, color = colors.textMuted, fontSize = 10.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    val visibleFeedback = feedback?.message ?: hint.takeIf { preferences.showUsageHints }
+                    if (visibleFeedback != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(visibleFeedback, color = colors.textPrimary, fontSize = 11.sp, lineHeight = 14.sp)
+                    }
                 }
             }
         }
@@ -182,16 +204,18 @@ private fun ScreenshotThumbnail(
     dropSettings: DropSettings,
     diagnostics: DropDiagnostics,
     highlighter: TargetHighlighter,
-    onStatus: (String) -> Unit,
+    publishStatus: (String, FeedbackKind) -> Unit,
     onChanged: () -> Unit,
     refreshVersion: Int,
 ) {
     val colors = BoltTheme.colors
+    fun onStatus(message: String, kind: FeedbackKind = FeedbackKind.ERROR) = publishStatus(message, kind)
     val view = LocalView.current
     val customDragController = remember(item.id) { CustomTrackingDragController(RegisteredTargetDetector, highlighter) }
     val ghost = remember(item.id) { TrackedDragPreview(context) }
     var ownsTracking by remember(item.id) { mutableStateOf(false) }
     var gestureOrder by remember(item.id) { mutableStateOf(emptyList<String>()) }
+    var gestureAttemptId by remember(item.id) { mutableStateOf("") }
     val bitmap by produceState<Bitmap?>(null, item.thumbnailPath) {
         value = withContext(Dispatchers.IO) { runCatching { repository.thumbnail(item) }.getOrNull() }
     }
@@ -199,13 +223,19 @@ private fun ScreenshotThumbnail(
         runCatching { repository.remove(item.id, deleteOriginal) }.onSuccess { onChanged() }
             .onFailure { onStatus("Screenshot index could not be updated; image kept") }
     }
+    fun logEarly(reason: String, action: String, order: List<String> = dropSettings.enabledOrder(), id: String = java.util.UUID.randomUUID().toString()) {
+        val request = DropRequest(android.net.Uri.EMPTY, item.mimeType, null,
+            DropEvidence(action, reason = reason, safeDestination = false), id)
+        runCatching { diagnostics.beginAttempt(request, order) }.onFailure { FileDropDiagnostics.reportFailure(it) }
+        diagnostics.recordAttemptSafely(DropResult(DropOutcome.CANCELLED, reason, action), request, false)
+    }
     fun cancelTracking() {
         if (!ownsTracking) return
         ownsTracking = false
         customDragController.cancel()
         ghost.clear()
         StackOperation.release()
-        diagnostics.recordSafely(DropResult(DropOutcome.CANCELLED, "Tracked gesture cancelled", "custom"), null, false)
+        logEarly("Tracked gesture cancelled", "drag", gestureOrder, gestureAttemptId)
         onStatus("Drag cancelled. Screenshot kept.")
     }
     DisposableEffect(item.id) {
@@ -213,14 +243,16 @@ private fun ScreenshotThumbnail(
     }
     fun runRequest(request: DropRequest, order: List<String> = dropSettings.enabledOrder()) {
         val pipeline = DropPipelineProvider.create(diagnostics)
+        onStatus("Trying configured insertion methods…", FeedbackKind.PROGRESS)
         Thread {
             val result = runCatching { pipeline.execute(context, request, order) }.getOrElse {
                 DropResult(DropOutcome.UNCERTAIN, "Insertion failed; screenshot kept", "pipeline")
+                    .also { diagnostics.recordAttemptSafely(it, request, false) }
             }
             Handler(Looper.getMainLooper()).post {
                 try {
                     highlighter.clear()
-                    onStatus("${result.outcome}: ${result.reason}")
+                    onStatus("${result.outcome}: ${result.reason}", feedbackKind(result.outcome))
                     if (result.outcome == DropOutcome.SUCCESS) removeItem(preferences.stackAutoDelete)
                 } finally { StackOperation.release() }
             }
@@ -228,38 +260,46 @@ private fun ScreenshotThumbnail(
     }
     fun startGesture(source: ThumbnailDragView, x: Float, y: Float): ThumbnailDragView.Mode {
         if (bitmap == null) {
+            logEarly("Image loading or unavailable", "drag")
             onStatus("Image is still loading or unavailable. Try again.")
             return ThumbnailDragView.Mode.NONE
         }
         if (!StackOperation.acquire()) {
-            onStatus("Another insertion is in progress.")
+            // Do not replace active operation feedback with a competing gesture.
             return ThumbnailDragView.Mode.NONE
         }
         val uri = runCatching { item.contentUri(context).also { repository.protectUri(it) } }.getOrElse {
             StackOperation.release()
+            logEarly("Screenshot unavailable before drag", "drag")
             onStatus("Screenshot unavailable; drag cancelled.")
             return ThumbnailDragView.Mode.NONE
         }
         val order = dropSettings.enabledOrder()
         gestureOrder = order
+        gestureAttemptId = java.util.UUID.randomUUID().toString()
         if (DropMethodIds.shouldStartNative(order, preferences.useCustomTrackingDrag)) {
             val startedAt = SystemClock.elapsedRealtime()
             val started = runCatching {
                 dragController.start(source, uri, item.mimeType, bitmap) { accepted ->
-                    handleNativeDragResult(context, item, repository, preferences, accepted, startedAt, onStatus, onChanged)
+                    handleNativeDragResult(context, item, repository, preferences, accepted, startedAt, gestureAttemptId, order, publishStatus, onChanged)
                 }
             }.getOrElse {
                 StackOperation.release()
-                diagnostics.recordSafely(DropResult(DropOutcome.UNCERTAIN, "Native drag start raised an error", DropMethodIds.NATIVE), null, false)
+                val failed = DropRequest(uri, item.mimeType, null, DropEvidence("native", x, y,
+                    reason = "Native drag start raised an error", safeDestination = false), gestureAttemptId)
+                runCatching { diagnostics.beginAttempt(failed, order) }.onFailure { FileDropDiagnostics.reportFailure(it) }
+                diagnostics.recordAttemptSafely(DropResult(DropOutcome.UNCERTAIN, "Native drag start raised an error", DropMethodIds.NATIVE), failed, false)
                 onStatus("Native drag start failed. Screenshot kept; try again.")
                 return ThumbnailDragView.Mode.NONE
             }
             if (started) {
-                onStatus("Native image drag started. Release over the destination.")
+                onStatus("Native image drag started. Release over the destination.", FeedbackKind.PROGRESS)
                 return ThumbnailDragView.Mode.NATIVE
             }
-            diagnostics.recordSafely(DropResult(DropOutcome.UNSUPPORTED, "Android did not start native drag", DropMethodIds.NATIVE,
-                SystemClock.elapsedRealtime() - startedAt), null, order.any { it != DropMethodIds.NATIVE } && TargetAccessRegistry.active != null)
+            val failed = DropRequest(uri, item.mimeType, null, DropEvidence("native", x, y,
+                reason = "Android did not start native drag", safeDestination = false), gestureAttemptId)
+            diagnostics.recordAttemptSafely(DropResult(DropOutcome.UNSUPPORTED, "Android did not start native drag", DropMethodIds.NATIVE,
+                SystemClock.elapsedRealtime() - startedAt), failed, order.any { it != DropMethodIds.NATIVE } && TargetAccessRegistry.active != null)
         }
         // Fallback is allowed only before native drag has actually started.
         if (order.any { it != DropMethodIds.NATIVE } && TargetAccessRegistry.active != null) {
@@ -270,23 +310,27 @@ private fun ScreenshotThumbnail(
                 ghost.show(bitmap, x, y)
                 source.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             }.onFailure { cancelTracking(); return ThumbnailDragView.Mode.NONE }
-            onStatus("Tracked drag: release over an editable field.")
+            onStatus("Tracked drag: release over an editable field.", FeedbackKind.PROGRESS)
             return ThumbnailDragView.Mode.TRACKED
         }
         StackOperation.release()
-        onStatus(if (order.isEmpty()) "Enable an insertion method in settings."
-        else "Tracked drag requires connected Smart Drop accessibility. Use INSERT for clipboard or share-only methods.")
+        val refused = if (order.isEmpty()) "Enable an insertion method in settings."
+        else "Tracked drag requires connected Smart Drop accessibility. Use INSERT for clipboard or share-only methods."
+        val rejected = DropRequest(uri, item.mimeType, null, DropEvidence("drag", x, y, reason = refused, safeDestination = false), gestureAttemptId)
+        runCatching { diagnostics.beginAttempt(rejected, order) }.onFailure { FileDropDiagnostics.reportFailure(it) }
+        diagnostics.recordAttemptSafely(DropResult(DropOutcome.UNSUPPORTED, refused, "custom"), rejected, false)
+        onStatus(refused)
         return ThumbnailDragView.Mode.NONE
     }
 
-    Column(Modifier.width(136.dp).clip(RoundedCornerShape(14.dp)).background(colors.background.copy(alpha = 0.72f))) {
+    Column(Modifier.width(152.dp).clip(RoundedCornerShape(14.dp)).background(colors.background.copy(alpha = 0.72f))) {
         // Buttons never cover the actual drag hit area. Native View touch handling owns the pointer.
         AndroidView(
             factory = { ThumbnailDragView(it) },
             update = { thumbnail ->
                 thumbnail.setImageBitmap(bitmap)
                 thumbnail.startGesture = ::startGesture
-                thumbnail.tapHint = { onStatus(context.getString(R.string.stack_drag_hint)) }
+                thumbnail.tapHint = { if (preferences.showUsageHints && !StackOperation.busy()) onStatus(context.getString(R.string.stack_drag_hint), FeedbackKind.COMPLETED) }
                 thumbnail.moveTracked = { x, y ->
                     if (ownsTracking) {
                         runCatching {
@@ -301,15 +345,15 @@ private fun ScreenshotThumbnail(
                             // Remove our preview before querying the actual frontmost window.
                             ghost.clear()
                             customDragController.move(x, y)
-                            customDragController.takeRequest()
+                            customDragController.takeRequest()?.copy(attemptId = gestureAttemptId)
                         }.getOrNull()
                         ownsTracking = false
                         ghost.clear()
                         if (request == null) {
                             customDragController.cancel()
                             StackOperation.release()
-                            diagnostics.recordSafely(DropResult(DropOutcome.CANCELLED, "No target at release", "custom"), null, false)
-                            onStatus("No accessible editable target at release. Screenshot kept.")
+                            logEarly("Release inspection failed", "drag", gestureOrder, gestureAttemptId)
+                            onStatus("Release inspection failed. Screenshot kept.")
                         } else runRequest(request, gestureOrder)
                     }
                 }
@@ -341,9 +385,10 @@ private fun ScreenshotThumbnail(
                 try {
                     val uri = item.contentUri(context)
                     repository.protectUri(uri)
-                    val result = ClipboardOnlyMethod().execute(context, DropRequest(uri, item.mimeType, null))
-                    diagnostics.recordSafely(result.copy(elapsedMs = SystemClock.elapsedRealtime() - at), null, false)
-                    onStatus(if (result.outcome == DropOutcome.COPIED) context.getString(R.string.stack_copied) else result.reason)
+                    val request = DropRequest(uri, item.mimeType, null, DropEvidence("copy", reason = "Explicit COPY"))
+                    val result = ClipboardOnlyMethod().execute(context, request)
+                    diagnostics.recordAttemptSafely(result.copy(elapsedMs = SystemClock.elapsedRealtime() - at), request, false)
+                    onStatus(if (result.outcome == DropOutcome.COPIED) context.getString(R.string.stack_copied) else result.reason, feedbackKind(result.outcome))
                 } catch (_: Exception) {
                     diagnostics.recordSafely(DropResult(DropOutcome.UNCERTAIN, "Clipboard operation failed", DropMethodIds.CLIPBOARD), null, false)
                     onStatus("Clipboard operation failed; screenshot kept.")
@@ -353,38 +398,25 @@ private fun ScreenshotThumbnail(
                 if (!StackOperation.acquire()) return@clickable
                 try {
                     val order = dropSettings.enabledOrder()
-                    if (order.isEmpty()) {
-                        StackOperation.release()
-                        onStatus("Enable an insertion method in settings.")
-                        return@clickable
-                    }
-                    val target = if (order.any { it in DropMethodIds.TARGET_METHODS })
-                        runCatching { TargetAccessRegistry.active?.focusedTarget() }.getOrNull() else null
+                    val target = runCatching { TargetAccessRegistry.active?.focusedTarget() }.getOrNull()
                     val uri = item.contentUri(context)
                     repository.protectUri(uri)
-                    if (target == null && order.none { it == DropMethodIds.CLIPBOARD || it == DropMethodIds.SHARE }) {
-                        StackOperation.release()
-                        val reason = if (order.all { it == DropMethodIds.NATIVE }) "Native drag requires dragging the thumbnail; INSERT cannot start native drag."
-                        else if (TargetAccessRegistry.active == null) {
-                            if (com.redbolt.screenshot.accessibility.DropAccessibilityService.isEnabled(context))
-                                "Smart Drop is enabled in Android but the service is not connected."
-                            else "Smart Drop accessibility is disabled in Android."
-                        } else "No accessible editable target was found. Focus the field and retry."
-                        diagnostics.recordSafely(DropResult(DropOutcome.UNSUPPORTED, reason, "insert"), null, false)
-                        onStatus(reason)
-                    } else {
-                        highlighter.highlight(target)
-                        runRequest(DropRequest(uri, item.mimeType, target), order)
-                    }
+                    highlighter.highlight(target)
+                    runRequest(DropRequest(uri, item.mimeType, target,
+                        TargetAccessRegistry.active?.explicitEvidence(target) ?: DropEvidence("insert",
+                            packageName = target?.packageName, windowId = target?.windowId,
+                            reason = "Explicit INSERT; accessibility service unavailable",
+                            observedAtMs = SystemClock.uptimeMillis())), order)
                 } catch (_: Exception) {
                     highlighter.clear()
                     StackOperation.release()
+                    logEarly("Screenshot or target unavailable before INSERT", "insert")
                     onStatus("Screenshot or target unavailable; image kept.")
                 }
             }, contentAlignment = Alignment.Center) { Text("INSERT", color = colors.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
-            if (preferences.allowStackDelete) Box(Modifier.width(34.dp).fillMaxHeight().clickable {
+            if (preferences.allowStackDelete) Box(Modifier.width(48.dp).fillMaxHeight().clickable {
                 if (!StackOperation.busy()) removeItem()
-            }, contentAlignment = Alignment.Center) { Text("×", color = colors.textPrimary, fontSize = 20.sp) }
+            }.semantics { contentDescription = "Remove screenshot" }, contentAlignment = Alignment.Center) { StackIcon(StackIconKind.CLOSE, colors.textPrimary) }
         }
     }
 }
@@ -396,32 +428,38 @@ private fun handleNativeDragResult(
     preferences: ScreenshotPreferences,
     accepted: Boolean,
     startedAtMs: Long,
-    onStatus: (String) -> Unit,
+    attemptId: String,
+    order: List<String>,
+    onStatus: (String, FeedbackKind) -> Unit,
     onChanged: () -> Unit,
 ) {
     val target = TargetAccessRegistry.active?.lastDragTarget()
     TargetAccessRegistry.active?.clearLastDragTarget()
+    val diagnostics = FileDropDiagnostics(context)
+    val request = runCatching { DropRequest(item.contentUri(context), item.mimeType, target,
+        DropEvidence("native", packageName = target?.packageName, windowId = target?.windowId,
+            reason = "Native drag completed", safeDestination = target != null), attemptId) }.getOrNull()
+    if (request != null) runCatching { diagnostics.beginAttempt(request, order) }
+        .onFailure { FileDropDiagnostics.reportFailure(it) }
+    fun record(result: DropResult) {
+        if (request != null) diagnostics.recordAttemptSafely(result, request, false)
+        else diagnostics.recordSafely(result, target?.packageName, false)
+    }
     if (!accepted) {
         DropVerificationState.clearAll()
-        FileDropDiagnostics(context).recordSafely(
+        record(
             DropResult(DropOutcome.UNCERTAIN, "Android reported unconsumed drag; cancellation and rejection are indistinguishable", DropMethodIds.NATIVE,
                 SystemClock.elapsedRealtime() - startedAtMs),
-            target?.packageName,
-            false,
         )
-        onStatus("Drop was rejected or cancelled; Android does not distinguish these outcomes. No paste fallback was run; screenshot kept.")
+        onStatus("Drop was rejected or cancelled; Android does not distinguish these outcomes. No paste fallback was run; screenshot kept.", FeedbackKind.ERROR)
         StackOperation.release()
         return
     }
     if (target == null) {
         DropVerificationState.clearAll()
-        FileDropDiagnostics(context).recordSafely(
-            DropResult(DropOutcome.UNCERTAIN, "Android accepted drag without observable target evidence", DropMethodIds.NATIVE,
-                SystemClock.elapsedRealtime() - startedAtMs),
-            null,
-            false,
-        )
-        onStatus("Android accepted the drop, but no target evidence was available. Screenshot kept.")
+        record(DropResult(DropOutcome.UNCERTAIN, "Android accepted drag without observable target evidence", DropMethodIds.NATIVE,
+                SystemClock.elapsedRealtime() - startedAtMs))
+        onStatus("Android accepted the drop, but no target evidence was available. Screenshot kept.", FeedbackKind.ERROR)
         StackOperation.release()
         return
     }
@@ -429,10 +467,10 @@ private fun handleNativeDragResult(
         val result = runCatching {
             DropPipelineProvider.verifyNative(context, DropRequest(item.contentUri(context), item.mimeType, target), startedAtMs)
         }.getOrElse { DropResult(DropOutcome.UNCERTAIN, "Verification failed; screenshot kept", DropMethodIds.NATIVE) }
-        FileDropDiagnostics(context).recordSafely(result, target.packageName, false)
+        record(result)
         Handler(Looper.getMainLooper()).post {
             try {
-                onStatus("${result.outcome}: ${result.reason}")
+                onStatus("${result.outcome}: ${result.reason}", feedbackKind(result.outcome))
                 if (result.outcome == DropOutcome.SUCCESS) {
                     runCatching { repository.remove(item.id, deleteOriginal = preferences.stackAutoDelete) }.onSuccess { onChanged() }
                 }
@@ -447,4 +485,29 @@ internal object StackOperation {
     fun acquire() = active.compareAndSet(false, true)
     fun busy() = active.get()
     fun release() { active.set(false) }
+}
+
+
+internal enum class FeedbackKind(val timeoutMs: Long?) { PROGRESS(null), COMPLETED(3_000), ERROR(10_000) }
+internal data class StackFeedback(val message: String, val kind: FeedbackKind, val sequence: Long)
+internal fun feedbackKind(outcome: DropOutcome): FeedbackKind = when (outcome) {
+    DropOutcome.SUCCESS, DropOutcome.COPIED, DropOutcome.SHARE_STARTED -> FeedbackKind.COMPLETED
+    else -> FeedbackKind.ERROR
+}
+
+internal enum class StackIconKind { CLOSE, CHEVRON, GRIP }
+@Composable
+internal fun StackIcon(kind: StackIconKind, color: Color) {
+    Canvas(Modifier.size(20.dp)) {
+        val stroke = 2.dp.toPx()
+        fun line(x1: Float, y1: Float, x2: Float, y2: Float) = drawLine(color,
+            Offset(size.width * x1, size.height * y1), Offset(size.width * x2, size.height * y2),
+            strokeWidth = stroke, cap = StrokeCap.Round)
+        when (kind) {
+            StackIconKind.CLOSE -> { line(.27f,.27f,.73f,.73f); line(.73f,.27f,.27f,.73f) }
+            StackIconKind.CHEVRON -> { line(.25f,.40f,.50f,.65f); line(.50f,.65f,.75f,.40f) }
+            StackIconKind.GRIP -> for (x in listOf(.34f,.66f)) for (y in listOf(.22f,.50f,.78f))
+                drawCircle(color, 1.65.dp.toPx(), Offset(size.width * x, size.height * y))
+        }
+    }
 }

@@ -72,6 +72,10 @@ class ScreenshotPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_STACK_ALWAYS_VISIBLE, false)
         set(value) = prefs.edit().putBoolean(KEY_STACK_ALWAYS_VISIBLE, value).apply()
 
+    var showUsageHints: Boolean
+        get() = prefs.getBoolean("show_usage_hints", true)
+        set(value) = prefs.edit().putBoolean("show_usage_hints", value).apply()
+
     var showStackCounter: Boolean
         get() = prefs.getBoolean(KEY_STACK_COUNTER, true)
         set(value) = prefs.edit().putBoolean(KEY_STACK_COUNTER, value).apply()
