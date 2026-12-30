@@ -13,7 +13,7 @@
     <string name="all_files_subtitle_on">Delete actions work without a second prompt</string>
     <string name="all_files_subtitle_off">Enable all-files access to skip the Android delete confirm</string>
     <string name="enable_all_files">ENABLE INSTANT DELETE</string>
-    <string name="system_preview_note">The Android corner preview is system-controlled. Enable Dismiss System Preview below to auto-hide it via accessibility.</string>
+    <string name="system_preview_note">The Android corner preview is system-controlled. Automatic dismissal is unavailable until it can be validated safely.</string>
     <string name="action_order_title">PROMPT LAYOUT</string>
     <string name="action_order_subtitle">Copy actions on the left, save on the right. Pick which row is on top.</string>
     <string name="copy_row_on_top">COPY ON TOP</string>
@@ -53,12 +53,12 @@
     <string name="stack_auto_delete_subtitle">Off by default; originals remain in private storage</string>
     <string name="stack_limit_title">STACK LIMIT — %1$d</string>
     <string name="custom_drag_title">CUSTOM TRACKED INSERT (EXPERIMENTAL)</string>
-    <string name="custom_drag_subtitle">Tracks your finger and outlines a focused editable field, then tries Smart Drop on release. Normally native drag starts first; this switch forces custom tracking.</string>
+    <string name="custom_drag_subtitle">Tracks your finger and outlines an eligible editable field, then tries configured methods on release. Normally native drag starts first; this switch forces custom tracking.</string>
     <string name="stack_clear_button">CLEAR SCREENSHOT STACK AND STORED ORIGINALS</string>
     <string name="drop_reset_button">RESET DROP METHODS TO DEFAULTS</string>
     <string name="drop_diagnostics_clear_button">CLEAR DROP DIAGNOSTICS</string>
     <string name="drop_diagnostics_empty">No drop attempts recorded yet.</string>
-    <string name="stack_drag_hint">Touch the image and drag it out, or hold briefly to lift it. Swipe the control strip to scroll/remove.</string>
+    <string name="stack_drag_hint">Touch the image and drag it out, or hold briefly to lift it. Use the controls to scroll or swipe the action strip up to remove.</string>
     <string name="stack_drag_accepted">Drop accepted by Android; attachment is not verified</string>
     <string name="stack_drag_rejected">Drop was not accepted. Screenshot kept in the stack.</string>
     <string name="stack_empty">Waiting for screenshots saved by Android.</string>

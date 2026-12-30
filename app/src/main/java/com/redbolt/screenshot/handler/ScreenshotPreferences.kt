@@ -46,6 +46,20 @@ class ScreenshotPreferences(context: Context) {
         get() = prefs.getBoolean("floating_prompt_enabled", true)
         set(value) = prefs.edit().putBoolean("floating_prompt_enabled", value).apply()
 
+    var stackDismissed: Boolean
+        get() = prefs.getBoolean("stack_dismissed", false)
+        set(value) = prefs.edit().putBoolean("stack_dismissed", value).apply()
+
+    fun isStackCaptured(uriKey: String): Boolean =
+        prefs.getString("stack_captured_uris", "").orEmpty().split('\n').contains(uriKey)
+
+    fun markStackCaptured(uriKey: String) = synchronized(savedLock) {
+        val recent = prefs.getString("stack_captured_uris", "").orEmpty().split('\n')
+            .filter { it.isNotBlank() && it != uriKey }
+        prefs.edit().putString("stack_captured_uris", (recent + uriKey).takeLast(512).joinToString("\n")).apply()
+        markSaved(uriKey)
+    }
+
     var expandStackOnCapture: Boolean
         get() = prefs.getBoolean("stack_expand_on_capture", true)
         set(value) = prefs.edit().putBoolean("stack_expand_on_capture", value).apply()

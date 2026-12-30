@@ -160,18 +160,17 @@ jobs:
           set -euo pipefail
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "Release $TAG already exists; refusing to overwrite a stable release." >&2; exit 1; fi
           cat > release-notes.md <<EOF
-          BoltShot $TAG improves the persistent screenshot bubble and native drag gesture.
+          BoltShot $TAG — Floating Prompt and insertion reliability audit.
 
-          - Stable package: \`com.lgg.boltshot\`, version $TAG. This fork installs separately from the upstream \`com.redbolt.screenshot\` app.
-          - Signed with BoltShot's dedicated permanent Android release identity. Future stable releases must match its pinned certificate.
-          - CI-tested release APK, with no rebuild between validation and publication.
-          - Persistent floating bubble (optional capture-only mode), manual show action, per-volume MediaStore monitoring with periodic reconciliation, newest screenshots first.
-          - Dedicated native image touch surface with direct drag or brief hold, separate controls, tracked Smart Drop fallback only if native drag cannot start, and independent Android 15 emulator receiver smoke test.
-          - Legacy Copy & Delete and share flows retain a readable private image URI. Share & Delete requires explicit original deletion confirmation; unsafe global Back preview dismissal is unavailable.
-          - Native rejected/cancelled drops can remain uncertain; generic accessibility image-node changes are not proof of an attachment. BoltShot keeps the screenshot and never blindly retries.
-          - Controlled Android 15 emulator receiver is tested by CI; ChatGPT Android, Telegram Android and physical HyperOS devices remain unverified. Automatic verified attachment, the native-to-smart fallback and real-device upgrade tests remain unverified. Clipboard Only is manual, not equivalent to verified attachment.
+          - Independent app overlay switch and system permission; capture-only and always-visible modes, configurable capture appearance, durable whole-widget dismissal, and persisted draggable compact B.
+          - Fixes stale screenshot refresh after close/reopen, queued capture deduplication, and slow/RTL movement.
+          - Seven independently ordered insertion methods: native drag, Smart Paste, Gboard chip, contextual Gesture Paste, opt-in image-only IME commitContent, Share Image, Clipboard Only.
+          - Stronger window/editor identity, selected-text/password protection, current keyboard/context-menu control checks, and explicit SHARE_STARTED status. No blind retry or auto-send after uncertainty.
+          - Android 15 CI uses independent receiving APK and real image bytes for native drag, Smart Paste, rejection and optional keyboard commitContent, plus capture appearance and close/reopen tests.
+          - Automatic insertion in physical Telegram/ChatGPT/HyperOS and app-specific attachment verification remain unverified. Clipboard/manual paste is not verified automatic attachment.
+          - Stable package com.lgg.boltshot; signed with the same permanent certificate. Fixed APK/ZIP assets use the exact CI-tested artifact, without rebuilding.
 
-          Implementation and CI: #$PR_NUMBER. Device acceptance remains tracked in https://github.com/lgg/BoltShot/issues/1.
+          Implementation and CI: #$PR_NUMBER. Physical acceptance: https://github.com/lgg/BoltShot/issues/7 and https://github.com/lgg/BoltShot/issues/1.
           EOF
           gh release create "$TAG" BoltShot.apk BoltShot.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "BoltShot ${TAG#v}" --notes-file release-notes.md --latest
           api="https://github.com/$GITHUB_REPOSITORY/releases/latest/download"

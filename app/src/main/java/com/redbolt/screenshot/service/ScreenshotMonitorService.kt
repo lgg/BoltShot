@@ -1,6 +1,9 @@
 package com.redbolt.screenshot.service
 
 import android.app.Service
+import android.app.AppOpsManager
+import android.os.Handler
+import android.os.Looper
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -17,9 +20,18 @@ import android.provider.Settings
 
 class ScreenshotMonitorService : LifecycleService() {
     private var detector: ScreenshotDetector? = null
+    private val main = Handler(Looper.getMainLooper())
+    private var running = false
+    private val overlayWatcher = AppOpsManager.OnOpChangedListener { op, pkg ->
+        if (op == AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW && pkg == packageName) {
+            main.post { if (running) syncStackVisibility() }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
+        running = true
+        runCatching { getSystemService(AppOpsManager::class.java)?.startWatchingMode(AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, packageName, overlayWatcher) }
         ScreenshotNotifier.ensureChannels(this)
         startForeground(
             ScreenshotNotifier.MONITOR_NOTIFICATION_ID,
@@ -37,7 +49,11 @@ class ScreenshotMonitorService : LifecycleService() {
 
     private fun syncStackVisibility(force: Boolean = false) {
         val prefs = ScreenshotPreferences(this)
-        if (!prefs.floatingPromptEnabled || !prefs.floatingStackEnabled || !Settings.canDrawOverlays(this)) {
+        if (!prefs.floatingPromptEnabled || !Settings.canDrawOverlays(this)) {
+            ScreenshotOverlay.hide(this)
+            return
+        }
+        if (!prefs.floatingStackEnabled) {
             if (ScreenshotOverlay.isStackShowing()) ScreenshotOverlay.hide(this)
             return
         }
@@ -45,6 +61,9 @@ class ScreenshotMonitorService : LifecycleService() {
     }
 
     override fun onDestroy() {
+        running = false
+        runCatching { getSystemService(AppOpsManager::class.java)?.stopWatchingMode(overlayWatcher) }
+        main.removeCallbacksAndMessages(null)
         detector?.stop()
         detector = null
         ScreenshotOverlay.hide(this)

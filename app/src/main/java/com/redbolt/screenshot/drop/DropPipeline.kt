@@ -43,7 +43,7 @@ class DropPipeline(
                 (timed.outcome == DropOutcome.FAILED || timed.outcome == DropOutcome.UNSUPPORTED)
             diagnostics.recordSafely(timed, request.target?.packageName, fallback)
             when (timed.outcome) {
-                DropOutcome.SUCCESS, DropOutcome.UNCERTAIN, DropOutcome.CANCELLED, DropOutcome.COPIED -> return timed
+                DropOutcome.SUCCESS, DropOutcome.UNCERTAIN, DropOutcome.CANCELLED, DropOutcome.COPIED, DropOutcome.SHARE_STARTED -> return timed
                 DropOutcome.FAILED, DropOutcome.UNSUPPORTED -> if (!fallback) return timed
             }
         }

@@ -50,7 +50,7 @@ class OverlayDragDeviceTest {
             seen.incrementAndGet()
             ScreenshotOverlay.show(context, uri)
         }
-        var published: Uri? = null
+        val published = mutableListOf<Uri>()
         try {
             val info = automation.serviceInfo
             info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
@@ -73,7 +73,7 @@ class OverlayDragDeviceTest {
             tap(moved.centerX().toFloat(), moved.centerY().toFloat())
             awaitRect("empty stack") { it.text?.toString()?.contains("Waiting for screenshots") == true }
             val uri = makePendingScreenshot()
-            published = uri
+            published += uri
             SystemClock.sleep(800)
             assertEquals("Pending screenshot must not be captured", 0, seen.get())
             assertEquals(1, context.contentResolver.update(uri, ContentValues().apply {
@@ -107,6 +107,7 @@ class OverlayDragDeviceTest {
             tap(close.centerX().toFloat(), close.centerY().toFloat())
             instrumentation.runOnMainSync {
                 assertFalse("Closing the widget hides it without deleting files", ScreenshotOverlay.isStackShowing())
+                assertTrue("Dismissal must be persisted rather than process-local", ScreenshotPreferences(context).stackDismissed)
                 assertFalse("Automatic persistent sync must not reopen an explicitly closed stack",
                     ScreenshotOverlay.ensureStack(context, explicit = false))
                 assertTrue(ScreenshotOverlay.ensureStack(context))
@@ -139,6 +140,13 @@ class OverlayDragDeviceTest {
             }
             assertNotNull("An actual focused editor must be discoverable", focused)
             assertEquals("Focused editor must belong to the separate receiver", "com.lgg.boltshot.receiver", focused?.packageName)
+            instrumentation.runOnMainSync {
+                val hit = com.redbolt.screenshot.drop.TargetAccessRegistry.active?.targetAtRelease(field.centerX().toFloat(), field.centerY().toFloat())
+                assertNotNull("Release hit must resolve the actual editor", hit)
+                assertEquals(focused?.windowId, hit?.windowId)
+                assertNull("Release outside the editor must not target its focused field",
+                    com.redbolt.screenshot.drop.TargetAccessRegistry.active?.targetAtRelease(field.centerX().toFloat(), field.bottom + 300f))
+            }
             val item = repository.all().single()
             val paste = com.redbolt.screenshot.drop.SmartPasteMethod().execute(context,
                 com.redbolt.screenshot.drop.DropRequest(item.contentUri(context), item.mimeType, focused))
@@ -157,15 +165,95 @@ class OverlayDragDeviceTest {
                 com.redbolt.screenshot.drop.FileDropDiagnostics(context)).execute(context,
                 com.redbolt.screenshot.drop.DropRequest(item.contentUri(context), item.mimeType, rejectTarget),
                 listOf(com.redbolt.screenshot.drop.DropMethodIds.SMART))
+            awaitRect("rejecting receiver actually received and rejected image") { it.text?.toString() == "RICH IMAGE REJECTED" }
             assertNotEquals("Rejected or ambiguous image paste must not claim verified attachment", com.redbolt.screenshot.drop.DropOutcome.SUCCESS, rejected.outcome)
             assertEquals("Rejected screenshot must remain", 1, repository.all().size)
+
+            // Actual InputConnection.commitContent across separate UIDs, with the
+            // optional keyboard explicitly selected on this disposable CI emulator.
+            shell("ime enable com.lgg.boltshot/com.redbolt.screenshot.ime.BoltShotImageKeyboard")
+            shell("ime set com.lgg.boltshot/com.redbolt.screenshot.ime.BoltShotImageKeyboard")
+            shell("am force-stop com.lgg.boltshot.receiver")
+            shell("am start -W -n com.lgg.boltshot.receiver/.DropReceiverActivity --ez rich true --ez keyboard true")
+            val imeField = awaitRect("IME control editor") { it.contentDescription?.toString() == "Controlled image editor" }
+            tap(imeField.centerX().toFloat(), imeField.centerY().toFloat())
+            awaitRect("selected BoltShot keyboard") { it.text?.toString()?.contains("BoltShot Image Keyboard —") == true }
+            val imeTarget = com.redbolt.screenshot.accessibility.DropAccessibilityService.focusedTarget()
+            assertNotNull("IME receiver must be focused", imeTarget)
+            val commit = com.redbolt.screenshot.drop.ImeCommitMethod().execute(context,
+                com.redbolt.screenshot.drop.DropRequest(item.contentUri(context), item.mimeType, imeTarget))
+            assertEquals("Actual commitContent must dispatch: " + commit.reason, com.redbolt.screenshot.drop.DropOutcome.SUCCESS, commit.outcome)
+            awaitRect("receiver verified commitContent image pixels") { it.text?.toString() == "RICH RECEIVED 1 48x32" }
+            assertEquals("Unverified commit must retain screenshot", 1, repository.all().size)
+
+            // Capture-only lifecycle with both independent appearance preferences.
+            shell("ime reset")
+            shell("am force-stop com.lgg.boltshot.receiver")
+            shell("am start -W -n com.lgg.boltshot.receiver/.DropReceiverActivity")
+            awaitRect("receiver after IME test") { it.text?.toString() == "DROP TARGET READY" }
+            instrumentation.runOnMainSync {
+                ScreenshotOverlay.hide(context)
+                ScreenshotPreferences(context).apply {
+                    alwaysShowStack = false
+                    expandStackOnCapture = false
+                    stackPositionX = 8
+                    stackPositionY = 80
+                }
+                assertFalse("Capture-only mode must not open on automatic sync", ScreenshotOverlay.ensureStack(context, explicit = false))
+            }
+            val collapsedUri = makePendingScreenshot()
+            published += collapsedUri
+            assertEquals(1, context.contentResolver.update(collapsedUri, ContentValues().apply {
+                put(MediaStore.Images.Media.IS_PENDING, 0)
+            }, null, null))
+            val collapsed = awaitRect("capture-only collapsed bubble") { it.contentDescription?.toString() == "BoltShot stack bubble" }
+            awaitStackSize(repository, 2)
+            // Collapse choice means only the bubble is visible, not the thumbnail.
+            assertFalse("Capture-only collapsed mode must not expose thumbnails", hasNode("Screenshot thumbnail — drag to attach"))
+            tap(collapsed.centerX().toFloat(), collapsed.centerY().toFloat())
+            awaitRect("opening collapsed capture reveals thumbnails") { it.contentDescription?.toString() == "Screenshot thumbnail — drag to attach" }
+            val hide = awaitRect("close capture-only widget") { it.contentDescription?.toString() == "Hide screenshot stack" }
+            tap(hide.centerX().toFloat(), hide.centerY().toFloat())
+            instrumentation.runOnMainSync {
+                assertFalse(ScreenshotOverlay.isStackShowing())
+                ScreenshotPreferences(context).expandStackOnCapture = true
+            }
+            assertEquals(2, repository.all().size)
+            val expandedUri = makePendingScreenshot()
+            published += expandedUri
+            assertEquals(1, context.contentResolver.update(expandedUri, ContentValues().apply {
+                put(MediaStore.Images.Media.IS_PENDING, 0)
+            }, null, null))
+            awaitRect("next capture reopens expanded widget") { it.contentDescription?.toString() == "Screenshot thumbnail — drag to attach" }
+            awaitStackSize(repository, 3)
+            assertFalse("New capture clears durable dismissal", ScreenshotPreferences(context).stackDismissed)
         } finally {
+            shell("ime reset")
             shell("settings put secure enabled_accessibility_services ''")
             shell("settings put secure accessibility_enabled 0")
             instrumentation.runOnMainSync { detector.stop(); ScreenshotOverlay.hide(context) }
-            published?.let { runCatching { context.contentResolver.delete(it, null, null) } }
+            published.forEach { runCatching { context.contentResolver.delete(it, null, null) } }
             repository.clear()
         }
+    }
+
+    private fun awaitStackSize(repository: ScreenshotRepository, expected: Int) {
+        val deadline = SystemClock.uptimeMillis() + 15_000
+        while (repository.all().size != expected && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(150)
+        assertEquals(expected, repository.all().size)
+    }
+
+    private fun hasNode(description: String): Boolean {
+        val windows = automation.windows
+        try {
+            for (window in windows) {
+                val root = window.root ?: continue
+                try {
+                    if (walk(root, { it.contentDescription?.toString() == description }, mutableListOf()) != null) return true
+                } finally { root.recycle() }
+            }
+        } finally { windows.forEach { it.recycle() } }
+        return false
     }
 
     private fun makePendingScreenshot(): Uri {

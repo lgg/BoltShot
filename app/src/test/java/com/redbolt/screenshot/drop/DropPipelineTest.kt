@@ -103,7 +103,7 @@ class DropPipelineTest {
     }
 
     @Test fun cancellationAndUncertaintyNeverTriggerAnotherInsertion() {
-        for (outcome in listOf(DropOutcome.CANCELLED, DropOutcome.UNCERTAIN)) {
+        for (outcome in listOf(DropOutcome.CANCELLED, DropOutcome.UNCERTAIN, DropOutcome.SHARE_STARTED)) {
             val first = FakeMethod("native", outcome)
             val second = FakeMethod("smart", DropOutcome.SUCCESS)
             val result = DropPipeline(mapOf(first.id to first, second.id to second), FakeVerifier(DropOutcome.SUCCESS), RecordingDiagnostics())
@@ -320,7 +320,11 @@ class DropPipelineTest {
 
     @Test fun stableFieldIdentitySurvivesKeyboardLayoutButNotOtherWindow() {
         val original = target.copy(viewId = "composer")
-        assertTrue(sameDropTarget(original, original.copy(top = 400, bottom = 500)))
+        assertFalse("Direct focus must not accept a distant duplicate resource id", sameDropTarget(original, original.copy(top = 400, bottom = 500)))
+        assertTrue("A completed unique-resource traversal may accept layout movement", sameDropTarget(original, original.copy(top = 400, bottom = 500), uniqueResourceMatch = true))
+        assertTrue(sameDropTarget(original.copy(uniqueId = "editor-1"), original.copy(uniqueId = "editor-1", top = 400, bottom = 500)))
+        assertFalse(sameDropTarget(original.copy(uniqueId = "editor-1"), original.copy(uniqueId = "editor-2"), uniqueResourceMatch = true))
+        assertFalse(sameDropTarget(original.copy(uniqueId = "editor-1"), original, uniqueResourceMatch = true))
         assertFalse(sameDropTarget(original, original.copy(windowId = 99)))
         assertFalse(sameDropTarget(original, original.copy(viewId = "different")))
         assertFalse(sameDropTarget(original.copy(viewId = null), original.copy(viewId = null, top = 400, bottom = 500)))
@@ -397,11 +401,37 @@ class DropPipelineTest {
         preferences.expandStackOnCapture = false
         preferences.floatingPromptEnabled = false
         preferences.targetDetectionMode = "hit"
+        preferences.stackDismissed = true
         val reloaded = com.redbolt.screenshot.handler.ScreenshotPreferences(context)
         assertTrue(reloaded.alwaysShowStack)
         assertFalse(reloaded.expandStackOnCapture)
         assertFalse(reloaded.floatingPromptEnabled)
         assertEquals("hit", reloaded.targetDetectionMode)
+        assertTrue(reloaded.stackDismissed)
+        reloaded.stackDismissed = false
+        assertFalse(preferences.stackDismissed)
+    }
+
+    @Test fun unknownOrSelectedDraftCannotBeAutomaticallyReplaced() {
+        assertTrue(safeCaret(0, 0, false))
+        assertTrue(safeCaret(7, 7, false))
+        assertTrue(safeCaret(-1, -1, true))
+        assertFalse(safeCaret(-1, -1, false))
+        assertFalse(safeCaret(2, 7, false))
+        assertFalse(safeCaret(-1, 0, true))
+        assertTrue(isPasswordInputType(android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD))
+        assertTrue(isPasswordInputType(android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD))
+        assertFalse(isPasswordInputType(android.text.InputType.TYPE_CLASS_TEXT))
+    }
+
+    @Test fun legacyNotificationHandledStateDoesNotProveStackCapture() {
+        val prefs = com.redbolt.screenshot.handler.ScreenshotPreferences(context)
+        val uri = "content://test/" + java.util.UUID.randomUUID()
+        prefs.markSaved(uri)
+        assertTrue(prefs.isSaved(uri))
+        assertFalse(prefs.isStackCaptured(uri))
+        prefs.markStackCaptured(uri)
+        assertTrue(com.redbolt.screenshot.handler.ScreenshotPreferences(context).isStackCaptured(uri))
     }
 
     private fun request(target: DropTarget? = this.target) = DropRequest(Uri.parse("content://test/image"), "image/png", target)

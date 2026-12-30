@@ -34,14 +34,17 @@ object ScreenshotOverlay {
     private var stackRefresh: (() -> Unit)? = null
     private var stackParams: WindowManager.LayoutParams? = null
     private var stackRepository: ScreenshotRepository? = null
-    private var dismissedByUser = false
+    private var remainderX = 0f
+    private var remainderY = 0f
+    private val main = Handler(Looper.getMainLooper())
 
-    fun resetDismissed() { dismissedByUser = false }
+    fun resetDismissed(context: Context) { ScreenshotPreferences(context).stackDismissed = false }
     private fun dismissStack(context: Context) {
-        dismissedByUser = true
+        ScreenshotPreferences(context).stackDismissed = true
         hide(context)
     }
     private val captureExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val inFlightCaptures = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     fun isShowing(): Boolean = composeView != null
     fun isStackShowing(): Boolean = composeView?.isAttachedToWindow == true && stackRefresh != null
@@ -51,8 +54,8 @@ object ScreenshotOverlay {
         val prefs = ScreenshotPreferences(context)
         if (!prefs.floatingPromptEnabled || !prefs.floatingStackEnabled ||
             !android.provider.Settings.canDrawOverlays(context)) return false
-        if (explicit) resetDismissed()
-        if (dismissedByUser) return false
+        if (explicit) resetDismissed(context)
+        if (prefs.stackDismissed || (!explicit && !prefs.alwaysShowStack)) return false
         return showStack(context.applicationContext, null)
     }
 
@@ -69,21 +72,18 @@ object ScreenshotOverlay {
     }
 
     fun captureStackOnly(context: Context, uri: Uri, maxItems: Int) {
-        val repository = ScreenshotRepository(context.applicationContext)
-        captureExecutor.execute {
-            val preferences = ScreenshotPreferences(context)
-            if (preferences.isSaved(uri.toString())) return@execute
-            runCatching { repository.add(uri, maxItems) }.onSuccess { preferences.markSaved(uri.toString()) }
-                .onFailure { Handler(Looper.getMainLooper()).post { Toast.makeText(context, com.redbolt.screenshot.R.string.stack_capture_error, Toast.LENGTH_SHORT).show() } }
-        }
+        val app = context.applicationContext
+        val preferences = ScreenshotPreferences(app)
+        if (preferences.isSaved(uri.toString())) return
+        enqueueCapture(app, ScreenshotRepository(app), uri, maxItems, preferences)
     }
 
     fun show(context: Context, uri: Uri): Boolean {
         val preferences = ScreenshotPreferences(context)
         if (!preferences.floatingPromptEnabled || !android.provider.Settings.canDrawOverlays(context)) return false
         return if (preferences.floatingStackEnabled && uri != ScreenshotPromptLauncher.testUri) {
-            if (preferences.isSaved(uri.toString()) && !isStackShowing()) return true
-            resetDismissed()
+            if (preferences.isSaved(uri.toString()) || uri.toString() in inFlightCaptures) return true
+            resetDismissed(context)
             showStack(context, uri)
         } else showClassic(context, uri)
     }
@@ -93,11 +93,10 @@ object ScreenshotOverlay {
         val preferences = ScreenshotPreferences(appContext)
         if (isStackShowing()) {
             val repository = stackRepository ?: ScreenshotRepository(appContext).also { stackRepository = it }
-            if (uri != null) enqueueCapture(appContext, repository, uri, preferences)
+            if (uri != null) enqueueCapture(appContext, repository, uri, preferences.stackItemLimit, preferences)
             return true
         }
         val repository = ScreenshotRepository(appContext)
-        val items = runCatching { repository.all() }.getOrElse { emptyList() }
         hide(appContext)
         stackRepository = repository
         val windowManager = appContext.getSystemService(WindowManager::class.java) ?: return false
@@ -108,27 +107,34 @@ object ScreenshotOverlay {
             owner.handleLifecycleEvent(Lifecycle.Event.ON_START)
             owner.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
 
-            val state = mutableStateOf(items)
+            val state = mutableStateOf<List<com.redbolt.screenshot.drop.ScreenshotItem>>(emptyList())
             val refreshVersion = mutableIntStateOf(0)
             val view = ComposeView(appContext).apply {
                 setViewTreeLifecycleOwner(owner)
                 setViewTreeSavedStateRegistryOwner(owner)
                 setContent {
-                    BoltScreenshotTheme(themeId = preferences.themeId) {
+                    val theme = refreshVersion.intValue.let { preferences.themeId }
+                    BoltScreenshotTheme(themeId = theme) {
                         ScreenshotStackContent(
                             context = appContext,
                             repository = repository,
                             preferences = preferences,
                             items = state.value,
                             refreshVersion = refreshVersion.intValue,
-                            initiallyExpanded = uri != null && !preferences.alwaysShowStack && preferences.expandStackOnCapture,
-                            onItemsChanged = { runCatching { repository.all() }.onSuccess { state.value = it } },
+                            initiallyExpanded = uri != null && preferences.expandStackOnCapture,
+                            onItemsChanged = { refreshStack() },
                             onDismiss = { dismissStack(appContext) },
                         )
                     }
                 }
             }
-            stackRefresh = { runCatching { repository.all() }.onSuccess { state.value = it }; refreshVersion.intValue++ }
+            stackRefresh = {
+                refreshVersion.intValue++
+                captureExecutor.execute {
+                    val updated = runCatching { repository.all() }.getOrNull()
+                    main.post { if (composeView === view && updated != null) state.value = updated }
+                }
+            }
             composeView = view
             val density = appContext.resources.displayMetrics.density
             val params = WindowManager.LayoutParams(
@@ -140,7 +146,7 @@ object ScreenshotOverlay {
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT,
             ).apply {
-                gravity = Gravity.TOP or Gravity.END
+                gravity = Gravity.TOP or Gravity.RIGHT
                 x = preferences.stackPositionX.takeIf { it >= 0 } ?: (8 * density).toInt()
                 y = preferences.stackPositionY.takeIf { it >= 0 } ?: (32 * density).toInt()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -149,13 +155,14 @@ object ScreenshotOverlay {
             }
             stackParams = params
             windowManager.addView(view, params)
+            refreshStack()
             view.post {
                 if (composeView === view) {
                     moveStackBy(appContext, 0f, 0f)
                     saveStackPosition(appContext)
                 }
             }
-            if (uri != null) enqueueCapture(appContext, repository, uri, preferences)
+            if (uri != null) enqueueCapture(appContext, repository, uri, preferences.stackItemLimit, preferences)
             true
         }.getOrElse {
             hide(appContext)
@@ -251,6 +258,8 @@ object ScreenshotOverlay {
         stackRefresh = null
         stackParams = null
         stackRepository = null
+        remainderX = 0f
+        remainderY = 0f
     }
 
     fun moveStackBy(context: Context, deltaX: Float, deltaY: Float) {
@@ -260,12 +269,23 @@ object ScreenshotOverlay {
         val display = Point()
         @Suppress("DEPRECATION")
         manager.defaultDisplay.getRealSize(display)
-        val maxX = (display.x - view.width).coerceAtLeast(0)
-        val maxY = (display.y - view.height).coerceAtLeast(0)
+        val safe = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val insets = manager.currentWindowMetrics.windowInsets.getInsetsIgnoringVisibility(
+                android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
+            intArrayOf(insets.left, insets.top, insets.right, insets.bottom)
+        } else intArrayOf(0, 0, 0, 0)
+        val minX = safe[2]
+        val minY = safe[1]
+        val maxX = (display.x - view.width - safe[0]).coerceAtLeast(minX)
+        val maxY = (display.y - view.height - safe[3]).coerceAtLeast(minY)
         val previousX = params.x
         val previousY = params.y
-        params.x = (params.x - deltaX.toInt()).coerceIn(0, maxX)
-        params.y = (params.y + deltaY.toInt()).coerceIn(0, maxY)
+        val requestedX = previousX - deltaX + remainderX
+        val requestedY = previousY + deltaY + remainderY
+        params.x = requestedX.toInt().coerceIn(minX, maxX)
+        params.y = requestedY.toInt().coerceIn(minY, maxY)
+        remainderX = if (requestedX in minX.toFloat()..maxX.toFloat()) requestedX - params.x else 0f
+        remainderY = if (requestedY in minY.toFloat()..maxY.toFloat()) requestedY - params.y else 0f
         if (previousX == params.x && previousY == params.y) return
         runCatching { manager.updateViewLayout(view, params) }
     }
@@ -281,24 +301,26 @@ object ScreenshotOverlay {
         context: Context,
         repository: ScreenshotRepository,
         uri: Uri,
+        maxItems: Int,
         preferences: ScreenshotPreferences,
     ) {
+        val key = uri.toString()
+        if (!inFlightCaptures.add(key)) return
         captureExecutor.execute {
-            // Multiple monitor instances or observer callbacks may enqueue the same URI before the
-            // first private copy commits. Deduplicate inside the serialized capture queue.
-            if (preferences.isSaved(uri.toString())) return@execute
-            runCatching { repository.add(uri, preferences.stackItemLimit) }
-                .onSuccess {
-                    preferences.markSaved(uri.toString())
-                    Handler(Looper.getMainLooper()).post {
-                        if (stackRepository === repository) stackRefresh?.invoke()
+            try {
+                if (preferences.isStackCaptured(key)) return@execute
+                // A notification dismissal is not evidence that the private copy was committed.
+                runCatching { repository.add(uri, minOf(maxItems, preferences.stackItemLimit)) }
+                    .onSuccess {
+                        preferences.markStackCaptured(key)
+                        main.post { refreshStack() }
                     }
-                }
-                .onFailure {
-                    Handler(Looper.getMainLooper()).post {
-                        Toast.makeText(context, com.redbolt.screenshot.R.string.stack_capture_error, Toast.LENGTH_SHORT).show()
+                    .onFailure {
+                        main.post {
+                            Toast.makeText(context, com.redbolt.screenshot.R.string.stack_capture_error, Toast.LENGTH_SHORT).show()
+                        }
                     }
-                }
+            } finally { inFlightCaptures.remove(key) }
         }
     }
 }
