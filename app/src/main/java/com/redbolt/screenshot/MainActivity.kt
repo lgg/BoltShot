@@ -219,30 +219,6 @@ class MainActivity : ComponentActivity() {
                                     SectionHeading("Accessibility")
                                     Description(readiness)
                                     SettingsButton("Open Android accessibility settings", false) { DropAccessibilityService.openSettings(this@MainActivity) }
-                                    SectionHeading("Drag and target detection")
-                                    SettingRow(
-                                        title = getString(R.string.custom_drag_title),
-                                        subtitle = getString(R.string.custom_drag_subtitle),
-                                        checked = useCustomTrackingDrag,
-                                        onCheckedChange = {
-                                            useCustomTrackingDrag = it
-                                            app.preferences.useCustomTrackingDrag = it
-                                            ScreenshotOverlay.refreshStack()
-                                        },
-                                    )
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Text("TARGET DETECTION", fontFamily = BodyFont, color = colors.textPrimary, fontSize = 17.sp)
-                                    listOf(
-                                        Triple("auto", "Automatic", "Prefer input focus, then hit-test editable fields"),
-                                        Triple("focus", "Input focus", "Only the focused editor under the release point"),
-                                        Triple("hit", "Hit testing", "Find the editable field under the release point"),
-                                    ).forEach { (id, title, description) ->
-                                        ChoiceRow(title, description, targetDetectionMode == id) {
-                                            targetDetectionMode = id
-                                            app.preferences.targetDetectionMode = id
-                                        }
-                                    }
-
                                     SectionHeading("Insertion priority")
                                     Description("Drag the grip to change the order. Enabled methods run one at a time; a definite pre-insertion failure can advance to the next method. An uncertain dispatch stops the chain.")
                                 },
@@ -269,6 +245,30 @@ class MainActivity : ComponentActivity() {
                                             ScreenshotOverlay.refreshStack()
                                         },
                                     )
+
+                                    SectionHeading("Drag and target detection")
+                                    SettingRow(
+                                        title = getString(R.string.custom_drag_title),
+                                        subtitle = getString(R.string.custom_drag_subtitle),
+                                        checked = useCustomTrackingDrag,
+                                        onCheckedChange = {
+                                            useCustomTrackingDrag = it
+                                            app.preferences.useCustomTrackingDrag = it
+                                            ScreenshotOverlay.refreshStack()
+                                        },
+                                    )
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text("TARGET DETECTION", fontFamily = BodyFont, color = colors.textPrimary, fontSize = 17.sp)
+                                    listOf(
+                                        Triple("auto", "Automatic", "Prefer input focus, then hit-test editable fields"),
+                                        Triple("focus", "Input focus", "Only the focused editor under the release point"),
+                                        Triple("hit", "Hit testing", "Find the editable field under the release point"),
+                                    ).forEach { (id, title, description) ->
+                                        ChoiceRow(title, description, targetDetectionMode == id) {
+                                            targetDetectionMode = id
+                                            app.preferences.targetDetectionMode = id
+                                        }
+                                    }
 
                                 },
                             )

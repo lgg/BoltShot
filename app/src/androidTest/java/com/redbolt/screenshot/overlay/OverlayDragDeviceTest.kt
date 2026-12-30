@@ -86,14 +86,26 @@ class OverlayDragDeviceTest {
             assertTrue(Settings.canDrawOverlays(context))
             val insertionTab = awaitRect("Insertion tab") { it.text?.toString() == "Insertion" }
             tap(insertionTab.centerX().toFloat(), insertionTab.centerY().toFloat())
-            val screen = context.resources.displayMetrics
             val nativeGrip = "Reorder NATIVE IMAGE DRAG, priority 1"
             val smartGrip = "Reorder SMART DROP, priority 2"
-            repeat(5) {
-                if (!hasNode(nativeGrip) || !hasNode(smartGrip)) {
-                    drag(screen.widthPixels * .50f, screen.heightPixels * .78f,
-                        screen.widthPixels * .50f, screen.heightPixels * .57f, hold = false)
-                    SystemClock.sleep(300)
+            // Position the actual lazy list before testing a real touch drag, rather
+            // than guessing its screen coordinates from application display metrics.
+            awaitRect("insertion priority section") { it.text?.toString() == "Insertion priority" }
+            if (!hasNode(nativeGrip) || !hasNode(smartGrip)) {
+                if (scrollToInsertionRow(1)) SystemClock.sleep(500)
+                repeat(5) {
+                    if (!hasNode(nativeGrip) || !hasNode(smartGrip)) {
+                        val viewport = awaitRect("scrollable insertion list") {
+                            it.isScrollable && it.isVisibleToUser && it.packageName?.toString() == context.packageName
+                        }
+                        val x = viewport.left + viewport.width() * .5f
+                        val direction = if (!hasNode(nativeGrip) && hasNode(smartGrip)) -1 else 1
+                        val y = viewport.top + viewport.height() * .50f
+                        // A limited scroll increment keeps the first two grips together.
+                        drag(x, y + direction * viewport.height() * .12f,
+                            x, y - direction * viewport.height() * .12f, hold = false)
+                        SystemClock.sleep(300)
+                    }
                 }
             }
             val first = awaitRect("native method grip") { it.contentDescription?.toString() == nativeGrip && it.isVisibleToUser }
@@ -380,6 +392,33 @@ class OverlayDragDeviceTest {
         val deadline = SystemClock.uptimeMillis() + 15_000
         while (repository.all().size != expected && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(150)
         assertEquals(expected, repository.all().size)
+    }
+
+    private fun scrollToInsertionRow(row: Int): Boolean {
+        val action = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_TO_POSITION.id
+        val args = android.os.Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_ROW_INT, row)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_COLUMN_INT, 0)
+        }
+        fun scroll(node: AccessibilityNodeInfo): Boolean {
+            if (node.isVisibleToUser && node.isScrollable &&
+                node.packageName?.toString() == context.packageName &&
+                node.actionList.any { it.id == action } &&
+                node.performAction(action, args)) return true
+            for (index in 0 until node.childCount) {
+                val child = node.getChild(index) ?: continue
+                try { if (scroll(child)) return true } finally { child.recycle() }
+            }
+            return false
+        }
+        val windows = automation.windows
+        try {
+            for (window in windows) {
+                val root = window.root ?: continue
+                try { if (scroll(root)) return true } finally { root.recycle() }
+            }
+        } finally { windows.forEach { it.recycle() } }
+        return false
     }
 
     private fun hasNode(description: String): Boolean {
