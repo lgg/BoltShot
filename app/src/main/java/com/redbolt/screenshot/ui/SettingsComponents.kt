@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,6 +25,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
@@ -45,14 +47,27 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun BoltSwitch(title: String, checked: Boolean, change: (Boolean) -> Unit, enabled: Boolean = true) {
     val c = BoltTheme.colors
-    Switch(checked = checked, onCheckedChange = change, enabled = enabled,
-        modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { contentDescription = title },
-        colors = SwitchDefaults.colors(
-            checkedThumbColor = if (c.accent == c.textPrimary) c.background else c.textPrimary,
-            checkedTrackColor = c.accent, checkedBorderColor = c.accent,
-            uncheckedThumbColor = c.textMuted, uncheckedTrackColor = c.surface, uncheckedBorderColor = c.border,
-            disabledCheckedThumbColor = c.textPrimary.copy(alpha = .4f), disabledCheckedTrackColor = c.accent.copy(alpha = .3f),
-            disabledUncheckedThumbColor = c.textMuted.copy(alpha = .4f), disabledUncheckedTrackColor = c.surface))
+    // One explicit touch/accessibility target; the visual Switch must not handle
+    // clicks itself or expose a second independently toggling region.
+    Box(
+        modifier = Modifier.sizeIn(minWidth = 56.dp, minHeight = 48.dp)
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = change)
+            .semantics { contentDescription = title },
+        contentAlignment = Alignment.Center,
+    ) {
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            enabled = enabled,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = if (c.accent == c.textPrimary) c.background else c.textPrimary,
+                checkedTrackColor = c.accent, checkedBorderColor = c.accent,
+                uncheckedThumbColor = c.textMuted, uncheckedTrackColor = c.surface, uncheckedBorderColor = c.border,
+                disabledCheckedThumbColor = c.textPrimary.copy(alpha = .4f), disabledCheckedTrackColor = c.accent.copy(alpha = .3f),
+                disabledUncheckedThumbColor = c.textMuted.copy(alpha = .4f), disabledUncheckedTrackColor = c.surface,
+            ),
+        )
+    }
 }
 
 @Composable
