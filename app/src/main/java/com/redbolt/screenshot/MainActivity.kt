@@ -220,55 +220,55 @@ class MainActivity : ComponentActivity() {
                                     Description(readiness)
                                     SettingsButton("Open Android accessibility settings", false) { DropAccessibilityService.openSettings(this@MainActivity) }
                                     SectionHeading("Drag and target detection")
-                                                            SettingRow(
-                            title = getString(R.string.custom_drag_title),
-                            subtitle = getString(R.string.custom_drag_subtitle),
-                            checked = useCustomTrackingDrag,
-                            onCheckedChange = {
-                                useCustomTrackingDrag = it
-                                app.preferences.useCustomTrackingDrag = it
-                                ScreenshotOverlay.refreshStack()
-                            },
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text("TARGET DETECTION", fontFamily = BodyFont, color = colors.textPrimary, fontSize = 17.sp)
-                        listOf(
-                            Triple("auto", "Automatic", "Prefer input focus, then hit-test editable fields"),
-                            Triple("focus", "Input focus", "Only the focused editor under the release point"),
-                            Triple("hit", "Hit testing", "Find the editable field under the release point"),
-                        ).forEach { (id, title, description) ->
-                            ChoiceRow(title, description, targetDetectionMode == id) {
-                                targetDetectionMode = id
-                                app.preferences.targetDetectionMode = id
-                            }
-                        }
+                                    SettingRow(
+                                        title = getString(R.string.custom_drag_title),
+                                        subtitle = getString(R.string.custom_drag_subtitle),
+                                        checked = useCustomTrackingDrag,
+                                        onCheckedChange = {
+                                            useCustomTrackingDrag = it
+                                            app.preferences.useCustomTrackingDrag = it
+                                            ScreenshotOverlay.refreshStack()
+                                        },
+                                    )
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text("TARGET DETECTION", fontFamily = BodyFont, color = colors.textPrimary, fontSize = 17.sp)
+                                    listOf(
+                                        Triple("auto", "Automatic", "Prefer input focus, then hit-test editable fields"),
+                                        Triple("focus", "Input focus", "Only the focused editor under the release point"),
+                                        Triple("hit", "Hit testing", "Find the editable field under the release point"),
+                                    ).forEach { (id, title, description) ->
+                                        ChoiceRow(title, description, targetDetectionMode == id) {
+                                            targetDetectionMode = id
+                                            app.preferences.targetDetectionMode = id
+                                        }
+                                    }
 
                                     SectionHeading("Insertion priority")
                                     Description("Drag the grip to change the order. Enabled methods run one at a time; a definite pre-insertion failure can advance to the next method. An uncertain dispatch stops the chain.")
                                 },
                                 footer = {
-                                                            if (dropMethods.any { it.id == DropMethodIds.IME_COMMIT && it.enabled }) {
-                            SettingsButton(
-                                label = getString(R.string.image_keyboard_enable),
-                                primary = false,
-                                onClick = { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
-                            )
-                            SettingsButton(
-                                label = getString(R.string.image_keyboard_select),
-                                primary = false,
-                                onClick = { getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.showInputMethodPicker() },
-                            )
-                        }
+                                    if (dropMethods.any { it.id == DropMethodIds.IME_COMMIT && it.enabled }) {
+                                        SettingsButton(
+                                            label = getString(R.string.image_keyboard_enable),
+                                            primary = false,
+                                            onClick = { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
+                                        )
+                                        SettingsButton(
+                                            label = getString(R.string.image_keyboard_select),
+                                            primary = false,
+                                            onClick = { getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.showInputMethodPicker() },
+                                        )
+                                    }
 
-                                                            SettingsButton(
-                            label = getString(R.string.drop_reset_button),
-                            primary = false,
-                            onClick = {
-                                dropSettings.reset()
-                                dropMethods = dropSettings.methods()
-                                ScreenshotOverlay.refreshStack()
-                            },
-                        )
+                                    SettingsButton(
+                                        label = getString(R.string.drop_reset_button),
+                                        primary = false,
+                                        onClick = {
+                                            dropSettings.reset()
+                                            dropMethods = dropSettings.methods()
+                                            ScreenshotOverlay.refreshStack()
+                                        },
+                                    )
 
                                 },
                             )
@@ -277,396 +277,396 @@ class MainActivity : ComponentActivity() {
                             when (tab) {
                                 "General" -> {
                                     SectionHeading("Screenshot monitoring")
-                                                        SettingRow(
-                        title = "MONITOR SCREENSHOTS",
-                        subtitle = if (hasMediaPermission) "Full photo access granted" else "Allow ALL photos, not selected photos, to detect new screenshots",
-                        checked = monitorEnabled && hasMediaPermission,
-                        onCheckedChange = { enabled ->
-                            if (!hasMediaPermission) {
-                                requestNeededPermissions()
-                                return@SettingRow
-                            }
-                            monitorEnabled = enabled
-                            app.preferences.isMonitorEnabled = enabled
-                            syncMonitorState()
-                        },
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
+                                    SettingRow(
+                                        title = "MONITOR SCREENSHOTS",
+                                        subtitle = if (hasMediaPermission) "Full photo access granted" else "Allow ALL photos, not selected photos, to detect new screenshots",
+                                        checked = monitorEnabled && hasMediaPermission,
+                                        onCheckedChange = { enabled ->
+                                            if (!hasMediaPermission) {
+                                                requestNeededPermissions()
+                                                return@SettingRow
+                                            }
+                                            monitorEnabled = enabled
+                                            app.preferences.isMonitorEnabled = enabled
+                                            syncMonitorState()
+                                        },
+                                    )
+                                    Spacer(modifier = Modifier.height(16.dp))
 
                                     Description(if (hasNotificationPermission) "Notifications allowed" else "Notifications are not allowed")
                                     if (!hasNotificationPermission || !hasMediaPermission)
                                         SettingsButton("Manage screenshot permissions", false) { requestNeededPermissions() }
-                                                        Text(
-                        text = getString(R.string.detection_delay_title),
-                        fontFamily = BodyFont,
-                        color = colors.textPrimary,
-                        fontSize = 15.sp,
-                    )
-                    Text(
-                        text = getString(R.string.detection_delay_subtitle),
-                        fontFamily = BodyFont,
-                        color = colors.textMuted,
-                        fontSize = 13.sp,
-                    )
-                    Text(
-                        text = getString(
-                            R.string.detection_delay_value,
-                            detectionDelayMs.roundToInt(),
-                        ),
-                        fontFamily = BodyFont,
-                        color = colors.accent,
-                        fontSize = 14.sp,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                    Slider(
-                        value = detectionDelayMs,
-                        onValueChange = { detectionDelayMs = it },
-                        onValueChangeFinished = {
-                            app.preferences.detectionDelayMs = detectionDelayMs.roundToInt().toLong()
-                        },
-                        valueRange = 0f..1000f,
-                        steps = 19,
-                        colors = SliderDefaults.colors(
-                            thumbColor = colors.textPrimary,
-                            activeTrackColor = colors.accent,
-                            inactiveTrackColor = colors.surface,
-                        ),
-                    )
+                                    Text(
+                                        text = getString(R.string.detection_delay_title),
+                                        fontFamily = BodyFont,
+                                        color = colors.textPrimary,
+                                        fontSize = 15.sp,
+                                    )
+                                    Text(
+                                        text = getString(R.string.detection_delay_subtitle),
+                                        fontFamily = BodyFont,
+                                        color = colors.textMuted,
+                                        fontSize = 13.sp,
+                                    )
+                                    Text(
+                                        text = getString(
+                                            R.string.detection_delay_value,
+                                            detectionDelayMs.roundToInt(),
+                                        ),
+                                        fontFamily = BodyFont,
+                                        color = colors.accent,
+                                        fontSize = 14.sp,
+                                        modifier = Modifier.padding(top = 6.dp),
+                                    )
+                                    Slider(
+                                        value = detectionDelayMs,
+                                        onValueChange = { detectionDelayMs = it },
+                                        onValueChangeFinished = {
+                                            app.preferences.detectionDelayMs = detectionDelayMs.roundToInt().toLong()
+                                        },
+                                        valueRange = 0f..1000f,
+                                        steps = 19,
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = colors.textPrimary,
+                                            activeTrackColor = colors.accent,
+                                            inactiveTrackColor = colors.surface,
+                                        ),
+                                    )
 
                                     SectionHeading("Gallery and deletion")
-                                                        SettingRow(
-                        title = getString(R.string.all_files_title),
-                        subtitle = if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
-                            "Android 10 requires per-image deletion confirmation"
-                        } else if (hasAllFilesAccess) {
-                            getString(R.string.all_files_subtitle_on)
-                        } else {
-                            getString(R.string.all_files_subtitle_off)
-                        },
-                        checked = hasAllFilesAccess,
-                        onCheckedChange = {
-                            requestInstantDeletePermission()
-                        },
-                    )
-                    if (!hasAllFilesAccess && Build.VERSION.SDK_INT != Build.VERSION_CODES.Q) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        SettingsButton(
-                            label = getString(R.string.enable_all_files),
-                            primary = false,
-                            onClick = { requestInstantDeletePermission() },
-                        )
-                    }
+                                    SettingRow(
+                                        title = getString(R.string.all_files_title),
+                                        subtitle = if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
+                                            "Android 10 requires per-image deletion confirmation"
+                                        } else if (hasAllFilesAccess) {
+                                            getString(R.string.all_files_subtitle_on)
+                                        } else {
+                                            getString(R.string.all_files_subtitle_off)
+                                        },
+                                        checked = hasAllFilesAccess,
+                                        onCheckedChange = {
+                                            requestInstantDeletePermission()
+                                        },
+                                    )
+                                    if (!hasAllFilesAccess && Build.VERSION.SDK_INT != Build.VERSION_CODES.Q) {
+                                        Spacer(modifier = Modifier.height(12.dp))
+                                        SettingsButton(
+                                            label = getString(R.string.enable_all_files),
+                                            primary = false,
+                                            onClick = { requestInstantDeletePermission() },
+                                        )
+                                    }
 
 
                                     SectionHeading("Appearance")
                                     Description(getString(R.string.theme_subtitle))
-                                                        BoltThemeId.entries.chunked(2).forEach { rowThemes ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            rowThemes.forEach { theme ->
-                                ThemeOptionCard(
-                                    themeId = theme,
-                                    selected = selectedTheme == theme,
-                                    onClick = {
-                                        selectedTheme = theme
-                                        app.preferences.themeId = theme
-                                    ScreenshotOverlay.refreshStack()
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                            if (rowThemes.size == 1) {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                    }
+                                    BoltThemeId.entries.chunked(2).forEach { rowThemes ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            rowThemes.forEach { theme ->
+                                                ThemeOptionCard(
+                                                    themeId = theme,
+                                                    selected = selectedTheme == theme,
+                                                    onClick = {
+                                                        selectedTheme = theme
+                                                        app.preferences.themeId = theme
+                                                        ScreenshotOverlay.refreshStack()
+                                                    },
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                            }
+                                            if (rowThemes.size == 1) {
+                                                Spacer(modifier = Modifier.weight(1f))
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                    }
 
 
                                 }
                                 "Widget" -> {
                                     SectionHeading("Floating stack")
-                                                        SettingRow(
-                        title = getString(R.string.overlay_permission_title),
-                        subtitle = if (hasOverlayPermission) {
-                            getString(R.string.overlay_permission_subtitle_on)
-                        } else {
-                            getString(R.string.overlay_permission_subtitle_off)
-                        },
-                        checked = hasOverlayPermission && floatingPromptEnabled,
-                        onCheckedChange = { setFloatingPrompt(it) },
-                    )
+                                    SettingRow(
+                                        title = getString(R.string.overlay_permission_title),
+                                        subtitle = if (hasOverlayPermission) {
+                                            getString(R.string.overlay_permission_subtitle_on)
+                                        } else {
+                                            getString(R.string.overlay_permission_subtitle_off)
+                                        },
+                                        checked = hasOverlayPermission && floatingPromptEnabled,
+                                        onCheckedChange = { setFloatingPrompt(it) },
+                                    )
 
                                     Description(if (hasOverlayPermission) "Android overlay permission granted" else "Android overlay permission required")
-                                                        SettingRow(
-                        title = getString(R.string.stack_mode_title),
-                        subtitle = getString(R.string.stack_mode_subtitle),
-                        checked = floatingStackEnabled,
-                        onCheckedChange = {
-                            floatingStackEnabled = it
-                            app.preferences.floatingStackEnabled = it
-                            if (it) { ScreenshotOverlay.resetDismissed(this@MainActivity); syncMonitorState() } else ScreenshotOverlay.hide(this@MainActivity)
-                        },
-                    )
+                                    SettingRow(
+                                        title = getString(R.string.stack_mode_title),
+                                        subtitle = getString(R.string.stack_mode_subtitle),
+                                        checked = floatingStackEnabled,
+                                        onCheckedChange = {
+                                            floatingStackEnabled = it
+                                            app.preferences.floatingStackEnabled = it
+                                            if (it) { ScreenshotOverlay.resetDismissed(this@MainActivity); syncMonitorState() } else ScreenshotOverlay.hide(this@MainActivity)
+                                        },
+                                    )
 
-                                                        if (floatingPromptEnabled && hasOverlayPermission && floatingStackEnabled) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text("DISPLAY MODE", fontFamily = BodyFont, color = colors.textMuted, fontSize = 14.sp)
-                        ChoiceRow(
-                            title = getString(R.string.stack_after_capture_title),
-                            subtitle = getString(R.string.stack_after_capture_subtitle),
-                            selected = !alwaysShowStack,
-                            onClick = { setAlwaysShow(false) },
-                        )
-                        ChoiceRow(
-                            title = getString(R.string.stack_always_title),
-                            subtitle = getString(R.string.stack_always_subtitle),
-                            selected = alwaysShowStack,
-                            onClick = { setAlwaysShow(true) },
-                        )
-                        run {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            SettingRow(
-                                title = getString(R.string.stack_expand_on_capture_title),
-                                subtitle = getString(R.string.stack_expand_on_capture_subtitle),
-                                checked = expandStackOnCapture,
-                                onCheckedChange = {
-                                    expandStackOnCapture = it
-                                    app.preferences.expandStackOnCapture = it
-                                },
-                            )
-                        }
-                    }
+                                    if (floatingPromptEnabled && hasOverlayPermission && floatingStackEnabled) {
+                                        Spacer(modifier = Modifier.height(12.dp))
+                                        Text("DISPLAY MODE", fontFamily = BodyFont, color = colors.textMuted, fontSize = 14.sp)
+                                        ChoiceRow(
+                                            title = getString(R.string.stack_after_capture_title),
+                                            subtitle = getString(R.string.stack_after_capture_subtitle),
+                                            selected = !alwaysShowStack,
+                                            onClick = { setAlwaysShow(false) },
+                                        )
+                                        ChoiceRow(
+                                            title = getString(R.string.stack_always_title),
+                                            subtitle = getString(R.string.stack_always_subtitle),
+                                            selected = alwaysShowStack,
+                                            onClick = { setAlwaysShow(true) },
+                                        )
+                                        run {
+                                            Spacer(modifier = Modifier.height(8.dp))
+                                            SettingRow(
+                                                title = getString(R.string.stack_expand_on_capture_title),
+                                                subtitle = getString(R.string.stack_expand_on_capture_subtitle),
+                                                checked = expandStackOnCapture,
+                                                onCheckedChange = {
+                                                    expandStackOnCapture = it
+                                                    app.preferences.expandStackOnCapture = it
+                                                },
+                                            )
+                                        }
+                                    }
 
                                     if (floatingStackEnabled) {
                                         if (!floatingPromptEnabled || !hasOverlayPermission) Description("Enable Floating Prompt to configure when the stack appears.")
-                                                                SettingsButton(
-                            label = getString(R.string.stack_show_now),
-                            primary = false,
-                            onClick = {
-                                if (!Settings.canDrawOverlays(this@MainActivity)) {
-                                    showStackAfterGrant = true
-                                    setFloatingPrompt(true)
-                                } else {
-                                    if (!floatingPromptEnabled) setFloatingPrompt(true)
-                                    ScreenshotOverlay.ensureStack(this@MainActivity)
-                                }
-                            },
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
+                                        SettingsButton(
+                                            label = getString(R.string.stack_show_now),
+                                            primary = false,
+                                            onClick = {
+                                                if (!Settings.canDrawOverlays(this@MainActivity)) {
+                                                    showStackAfterGrant = true
+                                                    setFloatingPrompt(true)
+                                                } else {
+                                                    if (!floatingPromptEnabled) setFloatingPrompt(true)
+                                                    ScreenshotOverlay.ensureStack(this@MainActivity)
+                                                }
+                                            },
+                                        )
+                                        Spacer(modifier = Modifier.height(12.dp))
 
                                         SectionHeading("Stack controls")
-                                                                Text(
-                            text = getString(R.string.stack_limit_title, stackItemLimit.roundToInt()),
-                            fontFamily = BodyFont,
-                            color = colors.textPrimary,
-                            fontSize = 14.sp,
-                            modifier = Modifier.padding(top = 12.dp),
-                        )
-                        Slider(
-                            value = stackItemLimit,
-                            onValueChange = { stackItemLimit = it },
-                            onValueChangeFinished = {
-                                val limit = stackItemLimit.roundToInt()
-                                app.preferences.stackItemLimit = limit
-                                ScreenshotOverlay.trimStoredStack(this@MainActivity, limit)
-                            },
-                            valueRange = 1f..100f,
-                            steps = 98,
-                            colors = SliderDefaults.colors(thumbColor = colors.textPrimary, activeTrackColor = colors.accent, inactiveTrackColor = colors.surface),
-                        )
+                                        Text(
+                                            text = getString(R.string.stack_limit_title, stackItemLimit.roundToInt()),
+                                            fontFamily = BodyFont,
+                                            color = colors.textPrimary,
+                                            fontSize = 14.sp,
+                                            modifier = Modifier.padding(top = 12.dp),
+                                        )
+                                        Slider(
+                                            value = stackItemLimit,
+                                            onValueChange = { stackItemLimit = it },
+                                            onValueChangeFinished = {
+                                                val limit = stackItemLimit.roundToInt()
+                                                app.preferences.stackItemLimit = limit
+                                                ScreenshotOverlay.trimStoredStack(this@MainActivity, limit)
+                                            },
+                                            valueRange = 1f..100f,
+                                            steps = 98,
+                                            colors = SliderDefaults.colors(thumbColor = colors.textPrimary, activeTrackColor = colors.accent, inactiveTrackColor = colors.surface),
+                                        )
 
-                                                                SettingRow(
-                            title = getString(R.string.stack_counter_title),
-                            subtitle = getString(R.string.stack_counter_subtitle),
-                            checked = showStackCounter,
-                            onCheckedChange = { showStackCounter = it; app.preferences.showStackCounter = it; ScreenshotOverlay.refreshStack() },
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
+                                        SettingRow(
+                                            title = getString(R.string.stack_counter_title),
+                                            subtitle = getString(R.string.stack_counter_subtitle),
+                                            checked = showStackCounter,
+                                            onCheckedChange = { showStackCounter = it; app.preferences.showStackCounter = it; ScreenshotOverlay.refreshStack() },
+                                        )
+                                        Spacer(modifier = Modifier.height(12.dp))
 
                                         SettingRow("Show usage hints", "Show the idle tutorial in the floating stack. Progress and errors always appear.", showUsageHints) {
                                             showUsageHints = it; app.preferences.showUsageHints = it; ScreenshotOverlay.refreshStack()
                                         }
-                                                                SettingRow(
-                            title = getString(R.string.stack_delete_title),
-                            subtitle = getString(R.string.stack_delete_subtitle),
-                            checked = allowStackDelete,
-                            onCheckedChange = { allowStackDelete = it; app.preferences.allowStackDelete = it; ScreenshotOverlay.refreshStack() },
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        SettingRow(
-                            title = getString(R.string.stack_swipe_title),
-                            subtitle = getString(R.string.stack_swipe_subtitle),
-                            checked = allowStackSwipeDismiss,
-                            onCheckedChange = { allowStackSwipeDismiss = it; app.preferences.allowStackSwipeDismiss = it; ScreenshotOverlay.refreshStack() },
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        SettingRow(
-                            title = getString(R.string.stack_auto_delete_title),
-                            subtitle = getString(R.string.stack_auto_delete_subtitle),
-                            checked = stackAutoDelete,
-                            onCheckedChange = { stackAutoDelete = it; app.preferences.stackAutoDelete = it; ScreenshotOverlay.refreshStack() },
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        SettingsButton(
-                            label = getString(R.string.stack_clear_button),
-                            primary = false,
-                            onClick = { confirmClearStack = true },
-                        )
-                        if (confirmClearStack) {
-                            androidx.compose.material3.AlertDialog(
-                                onDismissRequest = { confirmClearStack = false },
-                                title = { Text("Clear all stored screenshots?") },
-                                text = { Text("This also invalidates previously copied or shared BoltShot URIs. Gallery originals are not deleted.") },
-                                confirmButton = { androidx.compose.material3.TextButton(onClick = {
-                                    confirmClearStack = false
-                                    ScreenshotOverlay.clearStoredStack(this@MainActivity)
-                                }) { Text("Clear") } },
-                                dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmClearStack = false }) { Text("Cancel") } },
-                            )
-                        }
+                                        SettingRow(
+                                            title = getString(R.string.stack_delete_title),
+                                            subtitle = getString(R.string.stack_delete_subtitle),
+                                            checked = allowStackDelete,
+                                            onCheckedChange = { allowStackDelete = it; app.preferences.allowStackDelete = it; ScreenshotOverlay.refreshStack() },
+                                        )
+                                        Spacer(modifier = Modifier.height(12.dp))
+                                        SettingRow(
+                                            title = getString(R.string.stack_swipe_title),
+                                            subtitle = getString(R.string.stack_swipe_subtitle),
+                                            checked = allowStackSwipeDismiss,
+                                            onCheckedChange = { allowStackSwipeDismiss = it; app.preferences.allowStackSwipeDismiss = it; ScreenshotOverlay.refreshStack() },
+                                        )
+                                        Spacer(modifier = Modifier.height(12.dp))
+                                        SettingRow(
+                                            title = getString(R.string.stack_auto_delete_title),
+                                            subtitle = getString(R.string.stack_auto_delete_subtitle),
+                                            checked = stackAutoDelete,
+                                            onCheckedChange = { stackAutoDelete = it; app.preferences.stackAutoDelete = it; ScreenshotOverlay.refreshStack() },
+                                        )
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        SettingsButton(
+                                            label = getString(R.string.stack_clear_button),
+                                            primary = false,
+                                            onClick = { confirmClearStack = true },
+                                        )
+                                        if (confirmClearStack) {
+                                            androidx.compose.material3.AlertDialog(
+                                                onDismissRequest = { confirmClearStack = false },
+                                                title = { Text("Clear all stored screenshots?") },
+                                                text = { Text("This also invalidates previously copied or shared BoltShot URIs. Gallery originals are not deleted.") },
+                                                confirmButton = { androidx.compose.material3.TextButton(onClick = {
+                                                    confirmClearStack = false
+                                                    ScreenshotOverlay.clearStoredStack(this@MainActivity)
+                                                }) { Text("Clear") } },
+                                                dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmClearStack = false }) { Text("Cancel") } },
+                                            )
+                                        }
 
                                     } else Description("Switch on the floating stack to configure stack controls.")
                                     SectionHeading("Classic prompt")
-                                                        SettingRow(
-                        title = "POP-UP PROMPT",
-                        subtitle = "Show chooser right after each screenshot",
-                        checked = instantPrompt,
-                        onCheckedChange = {
-                            instantPrompt = it
-                            app.preferences.showInstantPrompt = it
-                        },
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
+                                    SettingRow(
+                                        title = "POP-UP PROMPT",
+                                        subtitle = "Show chooser right after each screenshot",
+                                        checked = instantPrompt,
+                                        onCheckedChange = {
+                                            instantPrompt = it
+                                            app.preferences.showInstantPrompt = it
+                                        },
+                                    )
+                                    Spacer(modifier = Modifier.height(16.dp))
 
-                                                        Text(
-                        text = getString(R.string.action_order_title),
-                        fontFamily = BodyFont,
-                        color = colors.textPrimary,
-                        fontSize = 15.sp,
-                    )
-                    Text(
-                        text = getString(R.string.action_order_subtitle),
-                        fontFamily = BodyFont,
-                        color = colors.textMuted,
-                        fontSize = 13.sp,
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    PromptLayoutPreview(copyRowOnTop = copyRowOnTop)
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        PositionChip(
-                            label = getString(R.string.copy_row_on_top),
-                            selected = copyRowOnTop,
-                            onClick = {
-                                copyRowOnTop = true
-                                app.preferences.copyRowOnTop = true
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                        PositionChip(
-                            label = getString(R.string.share_row_on_top),
-                            selected = !copyRowOnTop,
-                            onClick = {
-                                copyRowOnTop = false
-                                app.preferences.copyRowOnTop = false
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text(
-                        text = getString(R.string.dismiss_preview_title),
-                        fontFamily = BodyFont, color = colors.textPrimary, fontSize = 15.sp,
-                    )
-                    Text(
-                        text = getString(R.string.dismiss_preview_subtitle_off),
-                        fontFamily = BodyFont, color = colors.textMuted, fontSize = 13.sp,
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text(
-                        text = getString(R.string.prompt_position_title),
-                        fontFamily = BodyFont,
-                        color = colors.textPrimary,
-                        fontSize = 15.sp,
-                    )
-                    Text(
-                        text = getString(R.string.prompt_position_subtitle),
-                        fontFamily = BodyFont,
-                        color = colors.textMuted,
-                        fontSize = 13.sp,
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        PositionChip(
-                            label = getString(R.string.position_top),
-                            selected = promptPosition == PromptPosition.TOP,
-                            onClick = {
-                                promptPosition = PromptPosition.TOP
-                                app.preferences.promptPosition = PromptPosition.TOP
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                        PositionChip(
-                            label = getString(R.string.position_center),
-                            selected = promptPosition == PromptPosition.CENTER,
-                            onClick = {
-                                promptPosition = PromptPosition.CENTER
-                                app.preferences.promptPosition = PromptPosition.CENTER
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                        PositionChip(
-                            label = getString(R.string.position_bottom),
-                            selected = promptPosition == PromptPosition.BOTTOM,
-                            onClick = {
-                                promptPosition = PromptPosition.BOTTOM
-                                app.preferences.promptPosition = PromptPosition.BOTTOM
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(16.dp))
-                    SettingRow(
-                        title = getString(R.string.vibrate_title),
-                        subtitle = getString(R.string.vibrate_subtitle),
-                        checked = vibrateOnPrompt,
-                        onCheckedChange = {
-                            vibrateOnPrompt = it
-                            app.preferences.vibrateOnPrompt = it
-                        },
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    SettingRow(
-                        title = getString(R.string.tap_outside_title),
-                        subtitle = getString(R.string.tap_outside_subtitle),
-                        checked = tapOutsideToDismiss,
-                        onCheckedChange = {
-                            tapOutsideToDismiss = it
-                            app.preferences.tapOutsideToDismiss = it
-                        },
-                    )
+                                    Text(
+                                        text = getString(R.string.action_order_title),
+                                        fontFamily = BodyFont,
+                                        color = colors.textPrimary,
+                                        fontSize = 15.sp,
+                                    )
+                                    Text(
+                                        text = getString(R.string.action_order_subtitle),
+                                        fontFamily = BodyFont,
+                                        color = colors.textMuted,
+                                        fontSize = 13.sp,
+                                    )
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    PromptLayoutPreview(copyRowOnTop = copyRowOnTop)
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        PositionChip(
+                                            label = getString(R.string.copy_row_on_top),
+                                            selected = copyRowOnTop,
+                                            onClick = {
+                                                copyRowOnTop = true
+                                                app.preferences.copyRowOnTop = true
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        PositionChip(
+                                            label = getString(R.string.share_row_on_top),
+                                            selected = !copyRowOnTop,
+                                            onClick = {
+                                                copyRowOnTop = false
+                                                app.preferences.copyRowOnTop = false
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(16.dp))
+                                    Text(
+                                        text = getString(R.string.dismiss_preview_title),
+                                        fontFamily = BodyFont, color = colors.textPrimary, fontSize = 15.sp,
+                                    )
+                                    Text(
+                                        text = getString(R.string.dismiss_preview_subtitle_off),
+                                        fontFamily = BodyFont, color = colors.textMuted, fontSize = 13.sp,
+                                    )
+                                    Spacer(modifier = Modifier.height(16.dp))
+                                    Text(
+                                        text = getString(R.string.prompt_position_title),
+                                        fontFamily = BodyFont,
+                                        color = colors.textPrimary,
+                                        fontSize = 15.sp,
+                                    )
+                                    Text(
+                                        text = getString(R.string.prompt_position_subtitle),
+                                        fontFamily = BodyFont,
+                                        color = colors.textMuted,
+                                        fontSize = 13.sp,
+                                    )
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        PositionChip(
+                                            label = getString(R.string.position_top),
+                                            selected = promptPosition == PromptPosition.TOP,
+                                            onClick = {
+                                                promptPosition = PromptPosition.TOP
+                                                app.preferences.promptPosition = PromptPosition.TOP
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        PositionChip(
+                                            label = getString(R.string.position_center),
+                                            selected = promptPosition == PromptPosition.CENTER,
+                                            onClick = {
+                                                promptPosition = PromptPosition.CENTER
+                                                app.preferences.promptPosition = PromptPosition.CENTER
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        PositionChip(
+                                            label = getString(R.string.position_bottom),
+                                            selected = promptPosition == PromptPosition.BOTTOM,
+                                            onClick = {
+                                                promptPosition = PromptPosition.BOTTOM
+                                                app.preferences.promptPosition = PromptPosition.BOTTOM
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(16.dp))
+                                    SettingRow(
+                                        title = getString(R.string.vibrate_title),
+                                        subtitle = getString(R.string.vibrate_subtitle),
+                                        checked = vibrateOnPrompt,
+                                        onCheckedChange = {
+                                            vibrateOnPrompt = it
+                                            app.preferences.vibrateOnPrompt = it
+                                        },
+                                    )
+                                    Spacer(modifier = Modifier.height(16.dp))
+                                    SettingRow(
+                                        title = getString(R.string.tap_outside_title),
+                                        subtitle = getString(R.string.tap_outside_subtitle),
+                                        checked = tapOutsideToDismiss,
+                                        onCheckedChange = {
+                                            tapOutsideToDismiss = it
+                                            app.preferences.tapOutsideToDismiss = it
+                                        },
+                                    )
 
-                                                        SettingsButton(
-                        label = getString(R.string.test_prompt),
-                        primary = true,
-                        onClick = { ScreenshotPromptLauncher.showTest(this@MainActivity) },
-                    )
-                    Text(
-                        text = getString(R.string.test_prompt_subtitle),
-                        fontFamily = BodyFont,
-                        color = colors.textMuted,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
+                                    SettingsButton(
+                                        label = getString(R.string.test_prompt),
+                                        primary = true,
+                                        onClick = { ScreenshotPromptLauncher.showTest(this@MainActivity) },
+                                    )
+                                    Text(
+                                        text = getString(R.string.test_prompt_subtitle),
+                                        fontFamily = BodyFont,
+                                        color = colors.textMuted,
+                                        fontSize = 13.sp,
+                                        modifier = Modifier.padding(top = 8.dp),
+                                    )
 
 
                                 }
