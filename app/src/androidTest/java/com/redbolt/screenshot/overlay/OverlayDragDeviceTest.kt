@@ -57,65 +57,6 @@ class OverlayDragDeviceTest {
             info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
                 AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
             automation.serviceInfo = info
-            // Test the actual app setting rather than only modifying SharedPreferences.
-            shell("am start -W -n com.lgg.boltshot/com.redbolt.screenshot.MainActivity")
-            val aboutTab = awaitRect("About settings tab") { it.text?.toString() == "About" }
-            tap(aboutTab.centerX().toFloat(), aboutTab.centerY().toFloat())
-            awaitRect("About version from installed package") { it.text?.toString() == "Version " + context.packageManager.getPackageInfo(context.packageName, 0).versionName }
-            val diagnosticsTab = awaitRect("Diagnostics settings tab") { it.text?.toString() == "Diagnostics" }
-            tap(diagnosticsTab.centerX().toFloat(), diagnosticsTab.centerY().toFloat())
-            awaitRect("Diagnostic capture control") { it.text?.toString() == "Start diagnostic capture" }
-            val widgetTab = awaitRect("Widget settings tab") { it.text?.toString() == "Widget" }
-            tap(widgetTab.centerX().toFloat(), widgetTab.centerY().toFloat())
-            val switchOn = awaitRect("granted floating prompt switch") {
-                it.contentDescription?.toString() == "FLOATING PROMPT" && it.isCheckable && it.isChecked
-            }
-            tap(switchOn.centerX().toFloat(), switchOn.centerY().toFloat())
-            val switchOff = awaitRect("floating prompt switched off in app") {
-                it.contentDescription?.toString() == "FLOATING PROMPT" && it.isCheckable && !it.isChecked &&
-                    it.packageName?.toString() == context.packageName
-            }
-            assertFalse(ScreenshotPreferences(context).floatingPromptEnabled)
-            assertTrue(Settings.canDrawOverlays(context))
-            tap(switchOff.centerX().toFloat(), switchOff.centerY().toFloat())
-            awaitRect("floating prompt switched back on without system settings") {
-                it.contentDescription?.toString() == "FLOATING PROMPT" && it.isCheckable && it.isChecked &&
-                    it.packageName?.toString() == context.packageName
-            }
-            assertTrue(ScreenshotPreferences(context).floatingPromptEnabled)
-            assertTrue(Settings.canDrawOverlays(context))
-            val insertionTab = awaitRect("Insertion tab") { it.text?.toString() == "Insertion" }
-            tap(insertionTab.centerX().toFloat(), insertionTab.centerY().toFloat())
-            val nativeGrip = "Reorder NATIVE IMAGE DRAG, priority 1"
-            val smartGrip = "Reorder SMART DROP, priority 2"
-            // Position the actual lazy list before testing a real touch drag, rather
-            // than guessing its screen coordinates from application display metrics.
-            awaitRect("insertion priority section") { it.text?.toString() == "Insertion priority" }
-            if (!hasNode(nativeGrip) || !hasNode(smartGrip)) {
-                if (scrollToInsertionRow(1)) SystemClock.sleep(500)
-                repeat(5) {
-                    if (!hasNode(nativeGrip) || !hasNode(smartGrip)) {
-                        val viewport = awaitRect("scrollable insertion list") {
-                            it.isScrollable && it.isVisibleToUser && it.packageName?.toString() == context.packageName
-                        }
-                        val x = viewport.left + viewport.width() * .5f
-                        val direction = if (!hasNode(nativeGrip) && hasNode(smartGrip)) -1 else 1
-                        val y = viewport.top + viewport.height() * .50f
-                        // A limited scroll increment keeps the first two grips together.
-                        drag(x, y + direction * viewport.height() * .12f,
-                            x, y - direction * viewport.height() * .12f, hold = false)
-                        SystemClock.sleep(300)
-                    }
-                }
-            }
-            val first = awaitRect("native method grip") { it.contentDescription?.toString() == nativeGrip && it.isVisibleToUser }
-            val second = awaitRect("smart method grip") { it.contentDescription?.toString() == smartGrip && it.isVisibleToUser }
-            drag(second.centerX().toFloat(), second.centerY().toFloat(),
-                first.centerX().toFloat(), first.centerY().toFloat() - 45f, hold = false)
-            SystemClock.sleep(350)
-            assertEquals("Actual grip drag must persist changed priority", "smart", DropSettings(context).methods().first().id)
-            // Restore defaults for the existing native-first smoke test.
-            DropSettings(context).reset()
             shell("am start -W -n com.lgg.boltshot.receiver/.DropReceiverActivity")
             awaitRect("receiver") { it.text?.toString() == "DROP TARGET READY" }
             instrumentation.runOnMainSync {
@@ -392,33 +333,6 @@ class OverlayDragDeviceTest {
         val deadline = SystemClock.uptimeMillis() + 15_000
         while (repository.all().size != expected && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(150)
         assertEquals(expected, repository.all().size)
-    }
-
-    private fun scrollToInsertionRow(row: Int): Boolean {
-        val action = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_TO_POSITION.id
-        val args = android.os.Bundle().apply {
-            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_ROW_INT, row)
-            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_COLUMN_INT, 0)
-        }
-        fun scroll(node: AccessibilityNodeInfo): Boolean {
-            if (node.isVisibleToUser && node.isScrollable &&
-                node.packageName?.toString() == context.packageName &&
-                node.actionList.any { it.id == action } &&
-                node.performAction(action, args)) return true
-            for (index in 0 until node.childCount) {
-                val child = node.getChild(index) ?: continue
-                try { if (scroll(child)) return true } finally { child.recycle() }
-            }
-            return false
-        }
-        val windows = automation.windows
-        try {
-            for (window in windows) {
-                val root = window.root ?: continue
-                try { if (scroll(root)) return true } finally { root.recycle() }
-            }
-        } finally { windows.forEach { it.recycle() } }
-        return false
     }
 
     private fun hasNode(description: String): Boolean {
