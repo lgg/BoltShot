@@ -61,6 +61,34 @@ object ScreenshotOverlay {
 
     fun refreshStack() { stackRefresh?.invoke() }
 
+    /** Serialize settings mutations with already queued captures. */
+    fun trimStoredStack(context: Context, limit: Int) {
+        val app = context.applicationContext
+        captureExecutor.execute {
+            val result = runCatching { ScreenshotRepository(app).trimToLimit(limit) }
+            main.post {
+                if (result.isFailure) Toast.makeText(app, "Could not update stored stack limit", Toast.LENGTH_SHORT).show()
+                refreshStack()
+            }
+        }
+    }
+
+    fun clearStoredStack(context: Context) {
+        val app = context.applicationContext
+        if (!StackOperation.acquire()) {
+            Toast.makeText(app, "Finish the current stack action before clearing", Toast.LENGTH_SHORT).show()
+            return
+        }
+        captureExecutor.execute {
+            val cleared = runCatching { ScreenshotRepository(app).clear() }.getOrDefault(false)
+            main.post {
+                StackOperation.release()
+                if (!cleared) Toast.makeText(app, "Some stored screenshots could not be cleared", Toast.LENGTH_SHORT).show()
+                refreshStack()
+            }
+        }
+    }
+
     /** Called on the main thread before an accessibility gesture. */
     fun coversPoint(x: Float, y: Float): Boolean {
         val view = composeView ?: return false
@@ -71,11 +99,11 @@ object ScreenshotOverlay {
             y >= location[1] && y < location[1] + view.height
     }
 
-    fun captureStackOnly(context: Context, uri: Uri, maxItems: Int) {
+    fun captureStackOnly(context: Context, uri: Uri) {
         val app = context.applicationContext
         val preferences = ScreenshotPreferences(app)
         if (preferences.isSaved(uri.toString())) return
-        enqueueCapture(app, ScreenshotRepository(app), uri, maxItems, preferences)
+        enqueueCapture(app, ScreenshotRepository(app), uri, preferences)
     }
 
     fun show(context: Context, uri: Uri): Boolean {
@@ -93,7 +121,7 @@ object ScreenshotOverlay {
         val preferences = ScreenshotPreferences(appContext)
         if (isStackShowing()) {
             val repository = stackRepository ?: ScreenshotRepository(appContext).also { stackRepository = it }
-            if (uri != null) enqueueCapture(appContext, repository, uri, preferences.stackItemLimit, preferences)
+            if (uri != null) enqueueCapture(appContext, repository, uri, preferences)
             return true
         }
         val repository = ScreenshotRepository(appContext)
@@ -162,7 +190,7 @@ object ScreenshotOverlay {
                     saveStackPosition(appContext)
                 }
             }
-            if (uri != null) enqueueCapture(appContext, repository, uri, preferences.stackItemLimit, preferences)
+            if (uri != null) enqueueCapture(appContext, repository, uri, preferences)
             true
         }.getOrElse {
             hide(appContext)
@@ -301,7 +329,6 @@ object ScreenshotOverlay {
         context: Context,
         repository: ScreenshotRepository,
         uri: Uri,
-        maxItems: Int,
         preferences: ScreenshotPreferences,
     ) {
         val key = uri.toString()
@@ -310,7 +337,7 @@ object ScreenshotOverlay {
             try {
                 if (preferences.isStackCaptured(key)) return@execute
                 // A notification dismissal is not evidence that the private copy was committed.
-                runCatching { repository.add(uri, minOf(maxItems, preferences.stackItemLimit)) }
+                runCatching { repository.add(uri, preferences.stackItemLimit) }
                     .onSuccess {
                         preferences.markStackCaptured(key)
                         main.post { refreshStack() }

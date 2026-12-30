@@ -24,9 +24,14 @@ class ScreenshotPromptActivity : ComponentActivity() {
     ) { result ->
         val uri = pendingUri
         if (result.resultCode == RESULT_OK && uri != null) {
-            ScreenshotNotifier.cancelPrompt(this, uri)
-            ScreenshotPreferences(this).pendingShareDeleteUri = null
-            val message = intent.getStringExtra(EXTRA_DELETE_SUCCESS_MESSAGE) ?: "Screenshot deleted"
+            val deleted = Build.VERSION.SDK_INT != Build.VERSION_CODES.Q ||
+                ScreenshotActions.deleteScreenshotSilently(this, uri)
+            if (deleted) {
+                ScreenshotNotifier.cancelPrompt(this, uri)
+                ScreenshotPreferences(this).pendingShareDeleteUri = null
+            }
+            val message = if (deleted) intent.getStringExtra(EXTRA_DELETE_SUCCESS_MESSAGE) ?: "Screenshot deleted"
+                else "Could not delete screenshot; original kept"
             Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
         } else if (uri != null) {
             val message = intent.getStringExtra(EXTRA_DELETE_CANCEL_MESSAGE)
@@ -45,6 +50,8 @@ class ScreenshotPromptActivity : ComponentActivity() {
 
     private var pendingUri: Uri? = null
     private var shareOnlyMode = false
+    private var copyOnlyPending = false
+    private var deleteOnlyPending = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -74,8 +81,17 @@ class ScreenshotPromptActivity : ComponentActivity() {
             @Suppress("DEPRECATION")
             intent.getParcelableExtra(EXTRA_DELETE_INTENT)
         }
-        if (deleteOnly && deleteSender != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (savedInstanceState == null) deleteLauncher.launch(IntentSenderRequest.Builder(deleteSender).build())
+        if (deleteOnly) {
+            if (savedInstanceState == null) {
+                if (deleteSender != null) deleteLauncher.launch(IntentSenderRequest.Builder(deleteSender).build())
+                else deleteOnlyPending = true
+            }
+            return
+        }
+        if (intent.hasExtra(EXTRA_COPY_FLOW)) {
+            // Wait until the activity is resumed before touching the clipboard.
+            // A recreated activity must never repeat an already-dispatched copy/delete.
+            copyOnlyPending = savedInstanceState == null
             return
         }
         if (shareOnlyMode) {
@@ -91,12 +107,7 @@ class ScreenshotPromptActivity : ComponentActivity() {
                     copyRowOnTop = prefs.copyRowOnTop,
                     tapOutsideToDismiss = prefs.tapOutsideToDismiss,
                     onCopyDelete = {
-                        ScreenshotActions.copyAndDelete(this, uri)
-                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
-                            ScreenshotActions.hasAllFilesAccess(this)
-                        ) {
-                            finish()
-                        }
+                        copyDeleteOrFinish(uri)
                     },
                     onCopySave = {
                         ScreenshotActions.copyAndSave(this, uri)
@@ -114,10 +125,36 @@ class ScreenshotPromptActivity : ComponentActivity() {
         }
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        recreate()
+    override fun onPostResume() {
+        super.onPostResume()
+        if (deleteOnlyPending) {
+            deleteOnlyPending = false
+            val uri = pendingUri ?: run { finish(); return }
+            if (ScreenshotActions.deleteScreenshotSilently(this, uri)) {
+                Toast.makeText(this, "Original deleted", Toast.LENGTH_SHORT).show()
+                finish()
+            } else if (!ScreenshotActions.launchDeleteConfirmation(this, uri,
+                    cancelMessage = "Original kept", successMessage = "Original deleted",
+                    onConfirmation = { deleteLauncher.launch(IntentSenderRequest.Builder(it).build()) })) finish()
+            return
+        }
+        if (!copyOnlyPending) return
+        copyOnlyPending = false
+        val uri = pendingUri ?: run { finish(); return }
+        if (intent.getBooleanExtra(EXTRA_COPY_FLOW, false)) copyDeleteOrFinish(uri)
+        else {
+            ScreenshotActions.copyAndSave(this, uri)
+            finish()
+        }
+    }
+
+    private fun copyDeleteOrFinish(uri: Uri) {
+        val waiting = ScreenshotActions.copyAndDelete(this, uri) { sender ->
+            intent.putExtra(EXTRA_DELETE_SUCCESS_MESSAGE, "Copied and deleted")
+            intent.putExtra(EXTRA_DELETE_CANCEL_MESSAGE, "Delete cancelled — screenshot copied to clipboard")
+            deleteLauncher.launch(IntentSenderRequest.Builder(sender).build())
+        }
+        if (!waiting) finish()
     }
 
     private fun launchShareChooser(uri: Uri, deleteAfterShare: Boolean) {
@@ -137,6 +174,7 @@ class ScreenshotPromptActivity : ComponentActivity() {
         const val EXTRA_DELETE_CANCEL_MESSAGE = "extra_delete_cancel_message"
         const val EXTRA_DELETE_SUCCESS_MESSAGE = "extra_delete_success_message"
         const val EXTRA_SHARE_FLOW = "extra_share_flow"
+        const val EXTRA_COPY_FLOW = "extra_copy_flow"
         const val EXTRA_SHARE_AND_DELETE = "extra_share_and_delete"
     }
 }

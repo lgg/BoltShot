@@ -202,6 +202,46 @@ class DropPipelineTest {
         assertEquals(original.path, restored.single().originalPath)
     }
 
+    @Test fun committedSourceIdentitySurvivesProcessRestartBeforeDetectorLedgerUpdate() {
+        val root = java.io.File(context.filesDir, "screenshot-stack")
+        val original = java.io.File(root, "originals/kept.png").apply { parentFile!!.mkdirs(); writeBytes(byteArrayOf(1)) }
+        val thumbnail = java.io.File(root, "thumbnails/kept.jpg").apply { parentFile!!.mkdirs(); writeBytes(byteArrayOf(2)) }
+        val source = Uri.parse("content://media/external/images/media/123")
+        root.resolve("items.json").writeText(org.json.JSONArray().put(org.json.JSONObject()
+            .put("id", "kept").put("original", original.path).put("thumbnail", thumbnail.path)
+            .put("mime", "image/png").put("createdAt", 1).put("sourceUri", source.toString())).toString())
+        // No provider for this URI in the unit test: a successful call must NOT reopen the source.
+        val restored = ScreenshotRepository(context).add(source, 10)
+        assertEquals(listOf("kept"), restored.map(ScreenshotItem::id))
+        assertEquals(source.toString(), ScreenshotRepository(context).all().single().sourceUri)
+        assertTrue(original.exists())
+        assertTrue(thumbnail.exists())
+    }
+
+    @Test fun notificationActionsStartPrivateActivityAndHaveDistinctIdentity() {
+        val first = Uri.parse("content://media/external/images/media/100")
+        val second = Uri.parse("content://media/external/images/media/101")
+        val actions = listOf(
+            com.redbolt.screenshot.receiver.ScreenshotActionReceiver.ACTION_COPY_DELETE,
+            com.redbolt.screenshot.receiver.ScreenshotActionReceiver.ACTION_COPY_SAVE,
+            com.redbolt.screenshot.receiver.ScreenshotActionReceiver.ACTION_SHARE_DELETE,
+            com.redbolt.screenshot.receiver.ScreenshotActionReceiver.ACTION_SHARE_SAVE,
+        )
+        val pending = listOf(first, second).flatMap { uri -> actions.map { action ->
+            val pi = com.redbolt.screenshot.handler.ScreenshotNotifier.actionPendingIntent(context, uri, action)
+            val shadow = org.robolectric.Shadows.shadowOf(pi)
+            assertTrue(shadow.isActivity)
+            assertEquals(uri, shadow.savedIntent.data)
+            assertEquals(action, shadow.savedIntent.action)
+            assertEquals(com.redbolt.screenshot.ScreenshotPromptActivity::class.java.name, shadow.savedIntent.component?.className)
+            pi
+        } }
+        assertEquals(8, pending.toSet().size)
+        val dismiss = com.redbolt.screenshot.handler.ScreenshotNotifier.actionPendingIntent(context, first,
+            com.redbolt.screenshot.receiver.ScreenshotActionReceiver.ACTION_DISMISS)
+        assertTrue(org.robolectric.Shadows.shadowOf(dismiss).isBroadcast)
+    }
+
     @Test fun manualThumbnailRemovalRetainsOriginalByDefault() {
         val root = java.io.File(context.filesDir, "screenshot-stack")
         val originals = java.io.File(root, "originals").apply { mkdirs() }

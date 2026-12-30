@@ -20,6 +20,7 @@ data class ScreenshotItem(
     val thumbnailPath: String,
     val mimeType: String,
     val createdAt: Long,
+    val sourceUri: String? = null,
 ) {
     val originalFile: File get() = File(originalPath)
     val thumbnailFile: File get() = File(thumbnailPath)
@@ -52,7 +53,7 @@ class ScreenshotRepository(context: Context) : ScreenshotStack {
 
     /** Missing previews are regenerated lazily without discarding the original. */
     fun thumbnail(item: ScreenshotItem): Bitmap? = lock.withLock {
-        if (!item.originalFile.isFile) return@withLock null
+        if (!item.originalFile.isFile || readManifest().none { it.id == item.id }) return@withLock null
         if (!item.thumbnailFile.isFile) {
             runCatching { createThumbnail(item.originalFile, item.thumbnailFile) }.getOrElse { return@withLock null }
         }
@@ -72,11 +73,14 @@ class ScreenshotRepository(context: Context) : ScreenshotStack {
 
     fun add(uri: Uri, maxItems: Int = DEFAULT_LIMIT): List<ScreenshotItem> = lock.withLock {
         val current = readManifest()
-        val item = copyOriginal(uri)
+        // Recover idempotently if the process died after committing the index but before
+        // updating the detector's separate capture ledger.
+        if (current.any { it.sourceUri == uri.toString() && it.originalFile.isFile }) return@withLock trimToLimit(maxItems)
+        val item = copyOriginal(uri).copy(sourceUri = uri.toString())
         try {
             createThumbnail(item.originalFile, item.thumbnailFile)
             val bounded = ScreenshotStackLimit.apply(current.filter { it.originalFile.isFile } + item, maxItems)
-            ensureCapacity(current.map { it.originalPath }.toSet() + item.originalPath)
+            ensureCapacity(current + item)
             writeManifest(bounded)
             val keep = bounded.map(ScreenshotItem::id).toSet()
             current.filter { it.id !in keep }.forEach { it.thumbnailFile.delete() }
@@ -90,10 +94,10 @@ class ScreenshotRepository(context: Context) : ScreenshotStack {
 
     /** Independent copy for legacy copy-and-delete/share flows. */
     fun retainForTransfer(uri: Uri): Uri = lock.withLock {
-        val active = readManifest().map { it.originalPath }.toSet()
+        val active = readManifest()
         val item = copyOriginal(uri)
         try {
-            ensureCapacity(active + item.originalPath)
+            ensureCapacity(active + item)
             item.contentUri(app)
         } catch (error: Exception) {
             item.originalFile.delete()
@@ -191,7 +195,7 @@ class ScreenshotRepository(context: Context) : ScreenshotStack {
         return (0 until array.length()).mapNotNull { index ->
             val obj = array.getJSONObject(index)
             val item = ScreenshotItem(obj.getString("id"), obj.getString("original"), obj.getString("thumbnail"),
-                obj.getString("mime"), obj.getLong("createdAt"))
+                obj.getString("mime"), obj.getLong("createdAt"), obj.optString("sourceUri").takeIf { it.isNotBlank() && it != "null" })
             item.takeIf {
                 it.originalFile.canonicalFile.parentFile == originals.canonicalFile &&
                     it.thumbnailFile.canonicalFile.parentFile == thumbnails.canonicalFile &&
@@ -205,7 +209,8 @@ class ScreenshotRepository(context: Context) : ScreenshotStack {
         val array = JSONArray()
         items.forEach { item ->
             array.put(JSONObject().put("id", item.id).put("original", item.originalPath)
-                .put("thumbnail", item.thumbnailPath).put("mime", item.mimeType).put("createdAt", item.createdAt))
+                .put("thumbnail", item.thumbnailPath).put("mime", item.mimeType).put("createdAt", item.createdAt)
+                .apply { item.sourceUri?.let { put("sourceUri", it) } })
         }
         val stream = manifest.startWrite()
         try {
@@ -222,11 +227,18 @@ class ScreenshotRepository(context: Context) : ScreenshotStack {
 
     private fun expired(file: File): Boolean = System.currentTimeMillis() - file.lastModified() > URI_GRACE_MS
 
-    private fun ensureCapacity(active: Set<String>) {
+    private fun ensureCapacity(active: List<ScreenshotItem>) {
+        val activeOriginals = active.map { it.originalPath }.toSet()
+        val activeThumbnails = active.map { it.thumbnailPath }.toSet()
+        // The lock excludes concurrent thumbnail generation. Never prune an indexed
+        // preview or a just-created preview before the manifest transaction commits.
+        thumbnails.listFiles().orEmpty().filter {
+            it.isFile && it.absolutePath.removeSuffix(".new").removeSuffix(".bak") !in activeThumbnails
+        }.forEach { it.delete() }
         var excess = totalStoredBytes() - MAX_TOTAL_BYTES
         if (excess <= 0) return
         originals.listFiles().orEmpty().filter {
-            it.isFile && it.absolutePath !in active && expired(it)
+            it.isFile && it.absolutePath !in activeOriginals && expired(it)
         }.sortedBy(File::lastModified).forEach { file ->
             if (excess <= 0) return
             val bytes = file.length()

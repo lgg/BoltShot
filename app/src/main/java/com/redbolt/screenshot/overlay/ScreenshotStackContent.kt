@@ -298,6 +298,8 @@ private fun ScreenshotThumbnail(
                 thumbnail.finishTracked = { x, y ->
                     if (ownsTracking) {
                         val request = runCatching {
+                            // Remove our preview before querying the actual frontmost window.
+                            ghost.clear()
                             customDragController.move(x, y)
                             customDragController.takeRequest()
                         }.getOrNull()

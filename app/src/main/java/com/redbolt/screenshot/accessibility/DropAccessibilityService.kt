@@ -121,41 +121,7 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
     }
 
     override fun targetAt(x: Float, y: Float): DropTarget? {
-        val now = SystemClock.uptimeMillis()
-        val mode = prefs.targetDetectionMode
-        if (mode != "hit") {
-            if (candidate == null || now - lastFocusScanAt >= FOCUS_SCAN_INTERVAL_MS) refreshFocusedCandidate()
-            candidate?.takeIf { contains(it, x, y) && now - it.observedAtMs <= TARGET_MAX_AGE_MS }?.let { return it }
-            if (mode == "focus") return null
-        }
-        hitCandidate?.takeIf { contains(it, x, y) && now - lastHitScanAt < FOCUS_SCAN_INTERVAL_MS }?.let { return it }
-        if (now - lastHitScanAt < 90L) return null
-        lastHitScanAt = now
-        hitCandidate = null
-        val open = windows.orEmpty()
-        try {
-            for (window in applicationWindows(open)) {
-                val bounds = Rect().also { window.getBoundsInScreen(it) }
-                if (!bounds.contains(x.toInt(), y.toInt())) continue
-                val root = window.root ?: continue
-                try {
-                    if (root.packageName?.toString() == packageName) continue
-                    hitCandidate = findAt(root, x, y, 0, newScanBudget())
-                    if (hitCandidate != null) return hitCandidate
-                    // Do not target a window behind the actual visible application.
-                    break
-                } finally { root.recycle() }
-            }
-        } finally { open.forEach { it.recycle() } }
-        return null
-    }
-
-    override fun targetAtRelease(x: Float, y: Float): DropTarget? {
-        candidate = null
-        hitCandidate = null
-        lastHitScanAt = 0L
-        // Never translate release over BoltShot itself or a keyboard/system window
-        // into a paste into an editor behind it.
+        // The highlight and actual drop use the same foreground-window guard.
         if (ScreenshotOverlay.coversPoint(x, y)) return null
         val open = windows.orEmpty()
         try {
@@ -163,10 +129,36 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
                 .sortedByDescending { it.layer }.firstOrNull {
                     val bounds = Rect().also(it::getBoundsInScreen)
                     bounds.contains(x.toInt(), y.toInt())
-                }
-            if (front != null && front.type != AccessibilityWindowInfo.TYPE_APPLICATION) return null
-            return targetAt(x, y)?.takeIf { front?.id == it.windowId }
+                } ?: return null
+            if (front.type != AccessibilityWindowInfo.TYPE_APPLICATION ||
+                applicationWindows(open).none { it.id == front.id }) return null
+            val now = SystemClock.uptimeMillis()
+            val mode = prefs.targetDetectionMode
+            if (mode != "hit") {
+                if (candidate == null || now - lastFocusScanAt >= FOCUS_SCAN_INTERVAL_MS) refreshFocusedCandidate()
+                candidate?.takeIf { it.windowId == front.id && contains(it, x, y) &&
+                    now - it.observedAtMs <= TARGET_MAX_AGE_MS }?.let { return it }
+                if (mode == "focus") return null
+            }
+            hitCandidate?.takeIf { it.windowId == front.id && contains(it, x, y) &&
+                now - lastHitScanAt < FOCUS_SCAN_INTERVAL_MS }?.let { return it }
+            if (now - lastHitScanAt < 90L) return null
+            lastHitScanAt = now
+            hitCandidate = null
+            val root = front.root ?: return null
+            try {
+                if (root.packageName?.toString() == packageName) return null
+                hitCandidate = findAt(root, x, y, 0, newScanBudget())
+                return hitCandidate
+            } finally { root.recycle() }
         } finally { open.forEach { it.recycle() } }
+    }
+
+    override fun targetAtRelease(x: Float, y: Float): DropTarget? {
+        candidate = null
+        hitCandidate = null
+        lastHitScanAt = 0L
+        return targetAt(x, y)
     }
 
     private fun contains(target: DropTarget, x: Float, y: Float): Boolean =
@@ -227,7 +219,7 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
                 try {
                     // A distinct unique ID, or an overlapping resource/geometry match,
                     // is sufficient only for the actual platform input focus.
-                    if (isEditor(focused) && focused.isFocused &&
+                    if (isEditor(focused) && hasSafeAncestors(focused) && focused.isFocused &&
                         sameDropTarget(target, focused.toDropTarget(root.packageName?.toString())))
                         return block(root, focused)
                     // If the original target was focused but focus has moved, do not
@@ -348,16 +340,19 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
             ?: return result(DropOutcome.CANCELLED, "Editor focus or safe caret changed before copying")
         if (methodId == DropMethodIds.GESTURE) {
             val longClick = onServiceThread {
-                var accepted = false
-                withMatching(prepared.target) { _, node ->
+                var offered = false
+                val matched = withMatching(prepared.target) { _, node ->
                     if (!node.isFocused || !selectionSafe(node)) return@withMatching false
-                    if (node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_LONG_CLICK })
-                        accepted = node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
+                    offered = node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_LONG_CLICK }
+                    if (offered) node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
                     true
                 }
-                accepted
+                if (matched) offered else null
             }
-            if (longClick != true && onServiceThread { findPasteMenu(prepared.target) } == null) {
+            if (longClick == null) return result(DropOutcome.CANCELLED, "Original editor could not be revalidated for long press")
+            // Once an accessibility long-click was attempted, do not synthesize a
+            // second long press just because its return value was false or a menu is late.
+            if (!longClick) {
                 val latch = CountDownLatch(1)
                 val completed = java.util.concurrent.atomic.AtomicBoolean(false)
                 val dispatched = onServiceThread {
@@ -660,7 +655,7 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
                     val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
                     if (focused != null) {
                         try {
-                            if (isEditor(focused) && focused.isFocused) candidate = focused.toDropTarget(root.packageName?.toString())
+                            if (isEditor(focused) && hasSafeAncestors(focused) && focused.isFocused) candidate = focused.toDropTarget(root.packageName?.toString())
                         } finally { if (focused !== root) focused.recycle() }
                     }
                     if (candidate == null) candidate = findFocusedEditableTarget(root, 0, budget)
@@ -721,6 +716,20 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
         node.isVisibleToUser && node.isEnabled && !node.isPassword && !isSensitive(node) &&
             !com.redbolt.screenshot.drop.isPasswordInputType(node.inputType) &&
             (node.isEditable || (node.isFocusable && node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT }))
+
+    private fun hasSafeAncestors(node: AccessibilityNodeInfo): Boolean {
+        var parent = node.parent
+        var depth = 0
+        while (parent != null) {
+            val current = parent
+            try {
+                if (++depth > MAX_TREE_DEPTH || current.isPassword || isSensitive(current) ||
+                    com.redbolt.screenshot.drop.isPasswordInputType(current.inputType)) return false
+                parent = current.parent
+            } finally { current.recycle() }
+        }
+        return true
+    }
 
     private fun isSensitive(node: AccessibilityNodeInfo): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && node.isAccessibilityDataSensitive

@@ -80,7 +80,7 @@ class ScreenshotMonitorService : LifecycleService() {
                 ScreenshotPromptLauncher.show(this, uri)
                 return
             }
-            ScreenshotOverlay.captureStackOnly(this, uri, prefs.stackItemLimit)
+            ScreenshotOverlay.captureStackOnly(this, uri)
             ScreenshotNotifier.showPrompt(this, uri)
             return
         }
