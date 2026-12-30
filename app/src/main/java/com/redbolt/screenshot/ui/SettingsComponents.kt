@@ -117,6 +117,7 @@ internal fun InsertionOrderList(
     var dragged by remember { mutableStateOf<String?>(null) }
     var center by remember { mutableFloatStateOf(0f) }
     var lastMoveTo by remember { mutableStateOf<String?>(null) }
+    var revealAfterDrag by remember { mutableStateOf<String?>(null) }
     val edge = with(LocalDensity.current) { 64.dp.toPx() }
 
     fun moveAcross() {
@@ -137,8 +138,42 @@ internal fun InsertionOrderList(
         if (candidate == null) { lastMoveTo = null; return }
         if (destination >= 0 && candidate.key != lastMoveTo) {
             lastMoveTo = candidate.key as String
+            // LazyColumn normally anchors to its first visible *key*. A move
+            // across that key must keep the viewport's numeric slot instead,
+            // or the newly reordered card can jump outside the viewport.
+            val first = state.firstVisibleItemIndex
+            val offset = state.firstVisibleItemScrollOffset
             move(current, destination)
+            if (first in (minOf(current, destination) + 1)..(maxOf(current, destination) + 1)) {
+                state.requestScrollToItem(first, offset)
+            }
         }
+    }
+
+    fun finishDrag() {
+        revealAfterDrag = dragged
+        dragged = null
+        lastMoveTo = null
+    }
+
+    LaunchedEffect(revealAfterDrag) {
+        val id = revealAfterDrag ?: return@LaunchedEffect
+        // Let the final reordering and its new keyed layout settle first.
+        withFrameNanos { }
+        val index = currentMethods.indexOfFirst { it.id == id }
+        if (index >= 0) {
+            val info = state.layoutInfo
+            val row = info.visibleItemsInfo.firstOrNull { it.key == id && it.index == index + 1 }
+            val rowCenter = row?.let { it.offset + it.size / 2f }
+            // The grip is vertically centered in the row. Only correct the
+            // scroll if that grip would otherwise be outside the viewport.
+            if (rowCenter == null || rowCenter < info.viewportStartOffset ||
+                rowCenter >= info.viewportEndOffset
+            ) {
+                state.scrollToItem(index + 1)
+            }
+        }
+        revealAfterDrag = null
     }
 
     LaunchedEffect(dragged) {
@@ -188,11 +223,12 @@ internal fun InsertionOrderList(
                         detectDragGestures(
                             onDragStart = {
                                 state.layoutInfo.visibleItemsInfo.firstOrNull { it.key == id }?.let {
+                                    revealAfterDrag = null
                                     center = it.offset + it.size / 2f; dragged = id; lastMoveTo = null
                                 }
                             },
-                            onDragEnd = { dragged = null; lastMoveTo = null },
-                            onDragCancel = { dragged = null; lastMoveTo = null },
+                            onDragEnd = { if (dragged == id) finishDrag() },
+                            onDragCancel = { if (dragged == id) finishDrag() },
                             onDrag = { change, amount ->
                                 if (dragged == id) { change.consume(); center += amount.y; moveAcross() }
                             },
