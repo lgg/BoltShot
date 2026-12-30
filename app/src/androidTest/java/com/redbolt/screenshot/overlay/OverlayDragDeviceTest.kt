@@ -36,6 +36,7 @@ class OverlayDragDeviceTest {
         val repository = ScreenshotRepository(context)
         repository.clear()
         ScreenshotPreferences(context).apply {
+            isMonitorEnabled = false
             floatingPromptEnabled = true
             floatingStackEnabled = true
             alwaysShowStack = true
@@ -56,6 +57,25 @@ class OverlayDragDeviceTest {
             info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
                 AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
             automation.serviceInfo = info
+            // Test the actual app setting rather than only modifying SharedPreferences.
+            shell("am start -W -n com.lgg.boltshot/com.redbolt.screenshot.MainActivity")
+            val switchOn = awaitRect("granted floating prompt switch") {
+                it.contentDescription?.toString() == "FLOATING PROMPT" && it.isCheckable && it.isChecked
+            }
+            tap(switchOn.centerX().toFloat(), switchOn.centerY().toFloat())
+            val switchOff = awaitRect("floating prompt switched off in app") {
+                it.contentDescription?.toString() == "FLOATING PROMPT" && it.isCheckable && !it.isChecked &&
+                    it.packageName?.toString() == context.packageName
+            }
+            assertFalse(ScreenshotPreferences(context).floatingPromptEnabled)
+            assertTrue(Settings.canDrawOverlays(context))
+            tap(switchOff.centerX().toFloat(), switchOff.centerY().toFloat())
+            awaitRect("floating prompt switched back on without system settings") {
+                it.contentDescription?.toString() == "FLOATING PROMPT" && it.isCheckable && it.isChecked &&
+                    it.packageName?.toString() == context.packageName
+            }
+            assertTrue(ScreenshotPreferences(context).floatingPromptEnabled)
+            assertTrue(Settings.canDrawOverlays(context))
             shell("am start -W -n com.lgg.boltshot.receiver/.DropReceiverActivity")
             awaitRect("receiver") { it.text?.toString() == "DROP TARGET READY" }
             instrumentation.runOnMainSync {
@@ -89,6 +109,8 @@ class OverlayDragDeviceTest {
             // Wait for the native image bitmap to decode before injecting input.
             SystemClock.sleep(500)
             assertEquals("Duplicate capture is idempotent", 1, repository.all().size)
+            assertEquals("Repository-level replay is idempotent even without the preference ledger",
+                1, ScreenshotRepository(context).add(uri).size)
             val target = awaitRect("receiving view") { it.text?.toString() == "DROP TARGET READY" }
             val tx = target.centerX().toFloat()
             val ty = target.bottom - target.height() * 0.18f
@@ -103,6 +125,17 @@ class OverlayDragDeviceTest {
             awaitRect("receiver verified direct move drop") { it.text?.toString() == "RECEIVED 2 48x32" }
             assertEquals("Repeated observer/poll must not duplicate storage", 1, repository.all().size)
             SystemClock.sleep(1_500)
+            shell("am force-stop com.lgg.boltshot.receiver")
+            shell("am start -W -n com.lgg.boltshot.receiver/.DropReceiverActivity --ez accept false")
+            val rejectionTarget = awaitRect("native rejecting receiver") { it.text?.toString() == "DROP TARGET READY" }
+            val rejectionThumb = awaitRect("thumbnail retained for rejection") {
+                it.contentDescription?.toString() == "Screenshot thumbnail — drag to attach"
+            }
+            drag(rejectionThumb.centerX().toFloat(), rejectionThumb.centerY().toFloat(),
+                rejectionTarget.centerX().toFloat(), rejectionTarget.bottom - rejectionTarget.height() * 0.18f, hold = false)
+            awaitRect("receiver read actual image but rejected native drop") { it.text?.toString() == "DROP IMAGE REJECTED" }
+            SystemClock.sleep(1_500)
+            assertEquals("Rejected native drop keeps stack", 1, repository.all().size)
             val close = awaitRect("close whole stack") { it.contentDescription?.toString() == "Hide screenshot stack" }
             tap(close.centerX().toFloat(), close.centerY().toFloat())
             instrumentation.runOnMainSync {
@@ -154,6 +187,35 @@ class OverlayDragDeviceTest {
                 com.redbolt.screenshot.drop.DropOutcome.SUCCESS, paste.outcome)
             awaitRect("receiver verified clipboard image pixels") { it.text?.toString() == "RICH RECEIVED 1 48x32" }
             assertEquals("Clipboard dispatch alone must retain the stack", 1, repository.all().size)
+            // Real tracked thumbnail gesture all the way through target detection,
+            // configured pipeline and separate receiver decoding, not a direct method call.
+            instrumentation.runOnMainSync {
+                ScreenshotPreferences(context).apply {
+                    useCustomTrackingDrag = true
+                    stackPositionX = 8
+                    stackPositionY = field.bottom + 100
+                }
+                DropSettings(context).setEnabled(com.redbolt.screenshot.drop.DropMethodIds.NATIVE, false)
+                assertTrue(ScreenshotOverlay.ensureStack(context))
+            }
+            val trackedBubble = awaitRect("tracked mode bubble") { it.contentDescription?.toString() == "BoltShot stack bubble" }
+            tap(trackedBubble.centerX().toFloat(), trackedBubble.centerY().toFloat())
+            val trackedImage = awaitRect("tracked drag thumbnail") { it.contentDescription?.toString() == "Screenshot thumbnail — drag to attach" }
+            SystemClock.sleep(700)
+            drag(trackedImage.centerX().toFloat(), trackedImage.centerY().toFloat(),
+                field.centerX().toFloat(), field.centerY().toFloat(), hold = false)
+            awaitRect("tracked pipeline transferred real pixels") { it.text?.toString() == "RICH RECEIVED 2 48x32" }
+            SystemClock.sleep(1_500)
+            assertEquals("Tracked unverified dispatch retains stack", 1, repository.all().size)
+            val retainedTrackedImage = awaitRect("tracked thumbnail still available") {
+                it.contentDescription?.toString() == "Screenshot thumbnail — drag to attach"
+            }
+            drag(retainedTrackedImage.centerX().toFloat(), retainedTrackedImage.centerY().toFloat(), 30f, field.bottom + 30f, hold = false)
+            SystemClock.sleep(1_000)
+            assertNotNull("Off-target drag must not insert a third image",
+                awaitRect("receiver unchanged after off-target release") { it.text?.toString() == "RICH RECEIVED 2 48x32" })
+            assertEquals(1, repository.all().size)
+            instrumentation.runOnMainSync { ScreenshotOverlay.hide(context) }
             shell("am force-stop com.lgg.boltshot.receiver")
             shell("am start -W -n com.lgg.boltshot.receiver/.DropReceiverActivity --ez rich true --ez accept false")
             awaitRect("rejecting rich receiver") { it.text?.toString() == "RICH RECEIVER READY" }
@@ -227,6 +289,11 @@ class OverlayDragDeviceTest {
             awaitRect("next capture reopens expanded widget") { it.contentDescription?.toString() == "Screenshot thumbnail — drag to attach" }
             awaitStackSize(repository, 3)
             assertFalse("New capture clears durable dismissal", ScreenshotPreferences(context).stackDismissed)
+            // Ordered clear is queued after all previously queued captures.
+            instrumentation.runOnMainSync { ScreenshotOverlay.clearStoredStack(context) }
+            awaitStackSize(repository, 0)
+            assertTrue("Clear removes only private files, not gallery originals",
+                context.contentResolver.openInputStream(expandedUri)?.use { it.read() >= 0 } == true)
         } finally {
             shell("ime reset")
             shell("settings put secure enabled_accessibility_services ''")

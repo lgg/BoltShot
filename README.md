@@ -60,7 +60,7 @@ Open BoltShot and turn on what you need:
 | **Display mode** | After screenshot by default, or keep the collapsed bubble available while monitoring. Close the widget without losing screenshots; move either B or the expanded handle. |
 | **Smart Drop target detection** *(optional)* | Uses Android Accessibility only to inspect focus, bounds, password/sensitive flags, and visible image-node counts. It inspects only identified paste/keyboard control labels, not drafts or message text, and never sends messages. |
 
-**Notifications** may be requested so the monitor can run in the background and as a fallback if the overlay cannot show. Use **Show stack now** in settings or the monitor notification to open the bubble manually. Grant access to **all photos**, not just selected photos on Android 14+. BoltShot detects published, readable MediaStore screenshots; it cannot intercept every OEM screenshot shortcut or read another app's unpublished screenshot. Some system windows and apps intentionally suppress overlays.
+**Notifications** may be requested so the monitor can run in the background and as a fallback if the overlay cannot show. COPY and SHARE notification actions launch the prompt directly, independently of overlay permission. Use **Show stack now** in settings or the monitor notification to open the bubble manually. Grant access to **all photos**, not just selected photos on Android 14+. BoltShot detects published, readable MediaStore screenshots; it cannot intercept every OEM screenshot shortcut or read another app's unpublished screenshot. Some system windows and apps intentionally suppress overlays.
 
 After a reboot, the monitor restarts automatically if it was enabled.
 

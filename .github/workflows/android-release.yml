@@ -160,13 +160,14 @@ jobs:
           set -euo pipefail
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "Release $TAG already exists; refusing to overwrite a stable release." >&2; exit 1; fi
           cat > release-notes.md <<EOF
-          BoltShot $TAG — Floating Prompt and insertion reliability audit.
+          BoltShot $TAG — follow-up reliability audit.
 
           - Independent app overlay switch and system permission; capture-only and always-visible modes, configurable capture appearance, durable whole-widget dismissal, and persisted draggable compact B.
-          - Fixes stale screenshot refresh after close/reopen, queued capture deduplication, and slow/RTL movement.
+          - Serializes clear/limit changes with queued screenshot captures, persists source identity for crash-safe replay, and prunes orphan previews without touching active originals.
           - Seven independently ordered insertion methods: native drag, Smart Paste, Gboard chip, contextual Gesture Paste, opt-in image-only IME commitContent, Share Image, Clipboard Only.
-          - Stronger window/editor identity, selected-text/password protection, current keyboard/context-menu control checks, and explicit SHARE_STARTED status. No blind retry or auto-send after uncertainty.
-          - Android 15 CI uses independent receiving APK and real image bytes for native drag, Smart Paste, rejection and optional keyboard commitContent, plus capture appearance and close/reopen tests.
+          - Unified foreground-window hit tests for hover/release, sensitive ancestor checks, and no duplicate synthetic long press after an accessibility action attempt; no blind retry or auto-send after uncertainty.
+          - COPY/SHARE notification actions launch the private activity directly (no Android 12+ receiver trampoline); independent prompts do not share pending deletion results.
+          - Android 15 CI uses independent receiving APK and real image bytes for native and tracked drag, rejection, Smart Paste and optional keyboard commitContent; checks actual overlay switch, off-target cancellation, capture appearance, clear and close/reopen.
           - Automatic insertion in physical Telegram/ChatGPT/HyperOS and app-specific attachment verification remain unverified. Clipboard/manual paste is not verified automatic attachment.
           - Stable package com.lgg.boltshot; signed with the same permanent certificate. Fixed APK/ZIP assets use the exact CI-tested artifact, without rebuilding.
 

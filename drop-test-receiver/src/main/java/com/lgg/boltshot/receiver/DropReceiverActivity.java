@@ -59,6 +59,10 @@ public final class DropReceiverActivity extends Activity {
                             target.setText("DROP IMAGE CONTENT MISMATCH");
                             return false;
                         }
+                        if (!getIntent().getBooleanExtra("accept", true)) {
+                            target.setText("DROP IMAGE REJECTED");
+                            return false;
+                        }
                         received++;
                         target.setText("RECEIVED " + received + " 48x32");
                         return true;

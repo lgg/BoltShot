@@ -35,7 +35,7 @@ object ScreenshotPromptLauncher {
         }
         if (uri != testUri) {
             // Background activity launches may be silently denied on recent Android versions.
-            if (prefs.floatingStackEnabled) ScreenshotOverlay.captureStackOnly(context, uri, prefs.stackItemLimit)
+            if (prefs.floatingStackEnabled) ScreenshotOverlay.captureStackOnly(context, uri)
             ScreenshotNotifier.showPrompt(context, uri)
             return
         }
@@ -48,10 +48,7 @@ object ScreenshotPromptLauncher {
     private fun launchPromptActivity(context: Context, uri: Uri): Boolean {
         return runCatching {
             val intent = Intent(context, ScreenshotPromptActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                    Intent.FLAG_ACTIVITY_NO_HISTORY
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK
                 putExtra(ScreenshotPromptActivity.EXTRA_URI, uri.toString())
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {

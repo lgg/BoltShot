@@ -45,11 +45,13 @@ object ScreenshotActions {
 
     private fun launchShareFlow(context: Context, uri: Uri, deleteAfterShare: Boolean) {
         val intent = Intent(context, ScreenshotPromptActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK
             putExtra(ScreenshotPromptActivity.EXTRA_URI, uri.toString())
             putExtra(ScreenshotPromptActivity.EXTRA_SHARE_FLOW, deleteAfterShare)
         }
-        context.startActivity(intent)
+        runCatching { context.startActivity(intent) }.onFailure {
+            Toast.makeText(context, "Could not open share chooser; original kept", Toast.LENGTH_SHORT).show()
+        }
     }
 
     fun onShareCompleted(context: Context, uri: Uri, deleteAfterShare: Boolean) {
@@ -97,28 +99,46 @@ object ScreenshotActions {
         uri: Uri,
         cancelMessage: String = "Delete cancelled — screenshot copied to clipboard",
         successMessage: String = "Screenshot deleted",
-    ) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val pending = runCatching { MediaStore.createDeleteRequest(context.contentResolver, listOf(uri)) }.getOrElse {
-                Toast.makeText(context, "Could not request deletion; original kept", Toast.LENGTH_SHORT).show()
-                return
-            }
-            val intent = Intent(context, ScreenshotPromptActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                putExtra(ScreenshotPromptActivity.EXTRA_URI, uri.toString())
-                putExtra(ScreenshotPromptActivity.EXTRA_DELETE_ONLY, true)
-                putExtra(ScreenshotPromptActivity.EXTRA_DELETE_INTENT, pending.intentSender)
-                putExtra(ScreenshotPromptActivity.EXTRA_DELETE_CANCEL_MESSAGE, cancelMessage)
-                putExtra(ScreenshotPromptActivity.EXTRA_DELETE_SUCCESS_MESSAGE, successMessage)
-            }
-            context.startActivity(intent)
-            return
+        onConfirmation: ((android.content.IntentSender) -> Unit)? = null,
+    ): Boolean {
+        val sender = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { MediaStore.createDeleteRequest(context.contentResolver, listOf(uri)).intentSender }.getOrNull()
+        } else if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
+            // Android 10 grants write access to this item; the activity must retry
+            // the deletion after approval rather than interpreting consent as deletion.
+            try {
+                if (context.contentResolver.delete(uri, null, null) > 0) {
+                    ScreenshotNotifier.cancelPrompt(context, uri)
+                    Toast.makeText(context, successMessage, Toast.LENGTH_SHORT).show()
+                    return false
+                }
+                null
+            } catch (error: android.app.RecoverableSecurityException) {
+                error.userAction.actionIntent.intentSender
+            } catch (_: Exception) { null }
+        } else null
+        if (sender == null) {
+            Toast.makeText(context, "Could not request deletion; original kept", Toast.LENGTH_SHORT).show()
+            return false
         }
-        Toast.makeText(
-            context,
-            "Could not delete — enable All files access in BoltShot settings",
-            Toast.LENGTH_LONG,
-        ).show()
+        if (onConfirmation != null) {
+            return runCatching { onConfirmation(sender); true }.getOrElse {
+                Toast.makeText(context, "Could not open deletion confirmation; original kept", Toast.LENGTH_SHORT).show()
+                false
+            }
+        }
+        val intent = Intent(context, ScreenshotPromptActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK
+            putExtra(ScreenshotPromptActivity.EXTRA_URI, uri.toString())
+            putExtra(ScreenshotPromptActivity.EXTRA_DELETE_ONLY, true)
+            putExtra(ScreenshotPromptActivity.EXTRA_DELETE_INTENT, sender)
+            putExtra(ScreenshotPromptActivity.EXTRA_DELETE_CANCEL_MESSAGE, cancelMessage)
+            putExtra(ScreenshotPromptActivity.EXTRA_DELETE_SUCCESS_MESSAGE, successMessage)
+        }
+        return runCatching { context.startActivity(intent); true }.getOrElse {
+            Toast.makeText(context, "Could not open deletion confirmation; original kept", Toast.LENGTH_SHORT).show()
+            false
+        }
     }
 
     fun completePendingShareDelete(context: Context): Boolean {
@@ -129,18 +149,19 @@ object ScreenshotActions {
         return true
     }
 
-    fun copyAndDelete(context: Context, uri: Uri) {
+    /** Returns true only if an explicit deletion confirmation is pending. */
+    fun copyAndDelete(context: Context, uri: Uri, onConfirmation: ((android.content.IntentSender) -> Unit)? = null): Boolean {
         val retained = runCatching { com.redbolt.screenshot.drop.ScreenshotRepository(context).retainForTransfer(uri) }.getOrNull()
         if (retained == null || !copyToClipboard(context, retained)) {
             Toast.makeText(context, "Could not safely copy screenshot; original kept", Toast.LENGTH_SHORT).show()
-            return
+            return false
         }
         markHandled(context, uri)
         if (deleteScreenshotSilently(context, uri)) {
             Toast.makeText(context, "Copied and deleted", Toast.LENGTH_SHORT).show()
-            return
+            return false
         }
-        requestDeleteWithSystemDialog(context, uri, successMessage = "Copied and deleted")
+        return launchDeleteConfirmation(context, uri, successMessage = "Copied and deleted", onConfirmation = onConfirmation)
     }
 
     fun deleteScreenshotSilently(context: Context, uri: Uri): Boolean {
@@ -160,7 +181,12 @@ object ScreenshotActions {
     }
 
     fun hasAllFilesAccess(context: Context): Boolean {
-        return Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
+        return when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> Environment.isExternalStorageManager()
+            Build.VERSION.SDK_INT == Build.VERSION_CODES.Q -> false
+            else -> ContextCompat.checkSelfPermission(context, android.Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
     }
 
     fun openAllFilesAccessSettings(context: Context) {

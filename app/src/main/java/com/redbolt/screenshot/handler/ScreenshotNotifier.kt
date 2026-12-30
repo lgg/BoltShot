@@ -66,7 +66,8 @@ object ScreenshotNotifier {
             context,
             uri.hashCode(),
             Intent(context, ScreenshotPromptActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK
+                data = uri
                 putExtra(ScreenshotPromptActivity.EXTRA_URI, uri.toString())
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
@@ -112,14 +113,16 @@ object ScreenshotNotifier {
     }
 
     fun showShareDeleteConfirmation(context: Context, uri: Uri) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
-        val sender = runCatching { android.provider.MediaStore.createDeleteRequest(context.contentResolver, listOf(uri)).intentSender }.getOrNull() ?: return
+        val sender = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+            runCatching { android.provider.MediaStore.createDeleteRequest(context.contentResolver, listOf(uri)).intentSender }.getOrNull()
+        else null
         val intent = Intent(context, ScreenshotPromptActivity::class.java).apply {
+            action = "com.redbolt.screenshot.CONFIRM_SHARE_DELETE"
             data = uri
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK
             putExtra(ScreenshotPromptActivity.EXTRA_URI, uri.toString())
             putExtra(ScreenshotPromptActivity.EXTRA_DELETE_ONLY, true)
-            putExtra(ScreenshotPromptActivity.EXTRA_DELETE_INTENT, sender)
+            sender?.let { putExtra(ScreenshotPromptActivity.EXTRA_DELETE_INTENT, it) }
             putExtra(ScreenshotPromptActivity.EXTRA_DELETE_CANCEL_MESSAGE, "Original kept")
             putExtra(ScreenshotPromptActivity.EXTRA_DELETE_SUCCESS_MESSAGE, "Original deleted")
         }
@@ -138,17 +141,36 @@ object ScreenshotNotifier {
         manager.cancel(notificationId(uri))
     }
 
-    private fun actionPendingIntent(context: Context, uri: Uri, action: String): PendingIntent {
-        val intent = Intent(context, ScreenshotActionReceiver::class.java).apply {
-            this.action = action
-            putExtra(ScreenshotActionReceiver.EXTRA_URI, uri.toString())
+    internal fun actionPendingIntent(context: Context, uri: Uri, action: String): PendingIntent {
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        if (action == ScreenshotActionReceiver.ACTION_DISMISS) {
+            return PendingIntent.getBroadcast(context, uri.hashCode(),
+                Intent(context, ScreenshotActionReceiver::class.java).apply {
+                    this.action = action
+                    data = uri
+                    putExtra(ScreenshotActionReceiver.EXTRA_URI, uri.toString())
+                }, flags)
         }
-        return PendingIntent.getBroadcast(
-            context,
-            (uri.toString() + action).hashCode(),
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        // Android 12+ blocks receiver/service notification trampolines. Start the
+        // actual private activity directly even when overlay permission is absent.
+        val intent = Intent(context, ScreenshotPromptActivity::class.java).apply {
+            this.action = action
+            data = uri
+            this.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK
+            putExtra(ScreenshotPromptActivity.EXTRA_URI, uri.toString())
+            when (action) {
+                ScreenshotActionReceiver.ACTION_COPY_DELETE ->
+                    putExtra(ScreenshotPromptActivity.EXTRA_COPY_FLOW, true)
+                ScreenshotActionReceiver.ACTION_COPY_SAVE ->
+                    putExtra(ScreenshotPromptActivity.EXTRA_COPY_FLOW, false)
+                ScreenshotActionReceiver.ACTION_SHARE_DELETE ->
+                    putExtra(ScreenshotPromptActivity.EXTRA_SHARE_FLOW, true)
+                ScreenshotActionReceiver.ACTION_SHARE_SAVE ->
+                    putExtra(ScreenshotPromptActivity.EXTRA_SHARE_FLOW, false)
+                else -> error("Unknown screenshot action")
+            }
+        }
+        return PendingIntent.getActivity(context, uri.hashCode(), intent, flags)
     }
 
     private fun notificationId(uri: Uri): Int = uri.hashCode()
