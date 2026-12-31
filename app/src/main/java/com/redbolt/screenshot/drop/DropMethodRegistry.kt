@@ -222,6 +222,7 @@ class FileDropDiagnostics(context: Context) : DropDiagnostics {
             .put("disabledMethods", JSONArray(DropMethodIds.DEFAULT_ORDER.filterNot { it in enabledOrder }))
             .put("windowId", e.windowId).put("releaseX", e.x?.toDouble()).put("releaseY", e.y?.toDouble())
             .put("safeDestination", e.safeDestination)
+            .put("inputSessionCaptured", e.inputSessionGeneration != null)
             .put("service", com.redbolt.screenshot.accessibility.DropAccessibilityService.readiness(app))
             .put("keyboard", sanitizedIdentifier(android.provider.Settings.Secure.getString(app.contentResolver,
                 android.provider.Settings.Secure.DEFAULT_INPUT_METHOD)))

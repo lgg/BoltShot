@@ -173,7 +173,7 @@ progress and errors remain visible, with completed feedback lasting 3 seconds an
 
 In Insertion, drag the six-dot handle to reorder the eight methods. Disable methods independently.
 Native drag needs first enabled priority while the pointer is down, and **Custom Tracked Insert** must be off. INSERT cannot start native drag. If tracked mode is forced, Native Drag is skipped by design, independently of Accessibility readiness.
-Input Connection Paste is opt-in. On Android 13+ it invokes the active editor's Paste context action without a visible menu or keyboard switch; explicit INSERT can work without a matching editor node when the active input connection and foreground app match. A drag still needs a verified focused editor. Dispatch has no acknowledgement, so it remains uncertain and does not retry.
+Input Connection Paste is opt-in. On Android 13+ it invokes the active editor's Paste context action without a visible menu or keyboard switch; explicit INSERT can work without a matching editor node when the captured input session and foreground app still match. A drag needs a verified editor and can establish focus through the field before dispatch. Android selection callbacks can supplement missing surrounding-text offsets. Dispatch has no acknowledgement, so it remains uncertain and does not retry.
 An unavailable method advances to the next configured eligible method; an ambiguous paste or native
 drop stops to avoid duplicate images. Clipboard and Share are not attachment confirmation.
 

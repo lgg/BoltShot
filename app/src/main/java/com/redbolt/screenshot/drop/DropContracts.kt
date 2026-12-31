@@ -39,6 +39,8 @@ data class DropEvidence(
     val safeDestination: Boolean = true,
     val observedAtMs: Long = 0,
     val allowIndependent: Boolean = action == "insert" || safeDestination,
+    // Captured at explicit INSERT; an unresolved request must not target a later editor.
+    val inputSessionGeneration: Long? = null,
 )
 
 data class DropRequest(
@@ -54,12 +56,27 @@ fun caretEvidence(start: Int, end: Int, showingHint: Boolean): CaretEvidence = w
     start == -1 && end == -1 && showingHint -> CaretEvidence.EMPTY_HINT
     else -> CaretEvidence.UNKNOWN
 }
+/** Direct input selection query is authoritative; when unsupported, use only
+ * a known report belonging to the same still-current input session. */
+fun inputConnectionCaret(start: Int?, end: Int?, reported: CaretEvidence): CaretEvidence {
+    if (reported == CaretEvidence.SELECTED) return CaretEvidence.SELECTED
+    val queried = if (start != null && end != null) caretEvidence(start, end, false) else CaretEvidence.UNKNOWN
+    return if (queried != CaretEvidence.UNKNOWN) queried
+        else if (reported == CaretEvidence.COLLAPSED) reported else CaretEvidence.UNKNOWN
+}
+
 fun methodAllowsCaret(method: String, caret: CaretEvidence, establishedByTap: Boolean = false): Boolean =
     when (caret) {
         CaretEvidence.SELECTED -> false
         CaretEvidence.UNKNOWN -> establishedByTap && method in setOf(DropMethodIds.SMART, DropMethodIds.IME, DropMethodIds.GESTURE)
         else -> true
     }
+/** A known label alone (e.g. "Image") may be a word suggestion rather than
+ * the image clipboard control. Accept it only with explicit Paste semantics,
+ * clipboard ancestry, or image-preview structure in the bounded control. */
+fun keyboardImageControlEvidence(explicitPasteLabel: Boolean, clipboardAncestry: Boolean, imagePreview: Boolean): Boolean =
+    explicitPasteLabel || clipboardAncestry || imagePreview
+
 /** A reused chip must have disappeared or emitted a change scoped to its own control after our write. */
 fun freshKeyboardChip(inOriginalBaseline: Boolean, priorDisappeared: Boolean, refreshedControl: Boolean = false): Boolean =
     !inOriginalBaseline || priorDisappeared || refreshedControl

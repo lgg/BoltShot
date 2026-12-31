@@ -51,8 +51,10 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
     private var hitCandidate: DropTarget? = null
     private lateinit var highlighter: AccessibilityTargetHighlighter
     private var detached = false
-    private var inputGeneration = 0L
+    private var inputGeneration = SystemClock.elapsedRealtimeNanos()
     private var selectionGeneration = 0L
+    // Store only selection classification reported by the active input session.
+    private var reportedInputCaret = CaretEvidence.UNKNOWN
 
     @android.annotation.TargetApi(33)
     override fun onCreateInputMethod(): android.accessibilityservice.InputMethod =
@@ -60,20 +62,24 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
             override fun onStartInput(attribute: android.view.inputmethod.EditorInfo, restarting: Boolean) {
                 inputGeneration++
                 selectionGeneration++
+                reportedInputCaret = caretEvidence(attribute.initialSelStart, attribute.initialSelEnd, false)
             }
             override fun onFinishInput() {
                 inputGeneration++
                 selectionGeneration++
+                reportedInputCaret = CaretEvidence.UNKNOWN
                 // No super call: do not clear another app's composing text.
             }
             override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int,
                 candidatesStart: Int, candidatesEnd: Int) {
                 selectionGeneration++
+                reportedInputCaret = caretEvidence(newSelStart, newSelEnd, false)
             }
         }
 
     @android.annotation.TargetApi(33)
     private data class InputSession(val pkg: String, val fieldId: Int, val generation: Long, val selection: Long,
+        val reportedCaret: CaretEvidence,
         val connection: android.accessibilityservice.InputMethod.AccessibilityInputConnection)
 
     @android.annotation.TargetApi(33)
@@ -81,7 +87,11 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
         if (!isConnected() || !isEnabled(this) || !prefs.floatingPromptEnabled ||
             !android.provider.Settings.canDrawOverlays(this) || !request.evidence.safeDestination) return null
         val pkg = request.target?.packageName ?: request.evidence.packageName ?: return null
-        if (request.evidence.action == "drag" && (request.target == null || !request.target.focused)) return null
+        if (request.evidence.action == "drag" && request.target == null) return null
+        if (request.evidence.action == "insert" && request.evidence.inputSessionGeneration?.let { it != inputGeneration } == true)
+            return null
+        if (request.target == null && (request.evidence.action != "insert" ||
+                request.evidence.inputSessionGeneration == null)) return null
         val ime = inputMethod ?: return null
         if (!ime.currentInputStarted) return null
         val info = ime.currentInputEditorInfo ?: return null
@@ -92,14 +102,14 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
             if (root.isPassword || isSensitive(root) || isPasswordInputType(root.inputType)) return null
             // An explicit INSERT permits the actual active input connection even when
             // the app's accessibility tree omits the editor. Known sensitive focus never qualifies.
-            val focus = focusInWindow(root, root.windowId)
+            val focus = focusInWindow(root, root.windowId, requireEditor = false)
             if (focus != null) try {
                 if (focus.isPassword || isSensitive(focus) || isPasswordInputType(focus.inputType) || !hasSafeAncestors(focus) ||
                     caret(focus) == CaretEvidence.SELECTED) return null
             } finally { if (focus !== root) focus.recycle() }
             val target = request.target
             if (target != null && !withMatching(target) { _, node -> inputFocused(node) && caret(node) != CaretEvidence.SELECTED }) return null
-            return InputSession(pkg, info.fieldId, inputGeneration, selectionGeneration, ime.currentInputConnection ?: return null)
+            return InputSession(pkg, info.fieldId, inputGeneration, selectionGeneration, reportedInputCaret, ime.currentInputConnection ?: return null)
         } finally { root.recycle() }
     }
 
@@ -114,15 +124,45 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
     private fun directInputPaste(request: DropRequest): DropResult {
         val id = DropMethodIds.INPUT_CONNECTION
         fun result(outcome: DropOutcome, reason: String) = DropResult(outcome, reason, id)
-        val session = onServiceThread { activeInputSession(request) }
-            ?: return result(DropOutcome.UNSUPPORTED, "No active, eligible input connection for this destination")
-        // Zero characters before/after; inspect selection offsets only, never text or contents.
-        val selection = session.connection.getSurroundingText(0, 0, 0)
-            ?: return result(DropOutcome.UNSUPPORTED, "Input connection does not report current selection")
-        if (selection.selectionStart != selection.selectionEnd)
-            return result(DropOutcome.CANCELLED, "Editor contains selected text")
-        if (selection.selectionStart < 0)
-            return result(DropOutcome.UNSUPPORTED, "Input connection selection is unavailable")
+        // A tracked drop on an unfocused but verified field may establish input
+        // focus first; explicit INSERT never taps an unidentified screen position.
+        val target = request.target
+        var tapped = false
+        if (target != null && !target.focused) {
+            val problem = onServiceThread { focusProblem(target) ?: "" }
+                ?: return result(DropOutcome.UNSUPPORTED, "Input focus inspection timed out; no paste dispatched")
+            if (problem == "Editor contains selected text") return result(DropOutcome.CANCELLED, problem)
+            if (problem.isNotEmpty() && problem != "Editor found but Android refused input focus")
+                return result(DropOutcome.CANCELLED, problem)
+            if (problem.isNotEmpty()) {
+                tapped = tapVerifiedEditor(target, request.evidence)
+                if (!tapped) return result(DropOutcome.UNSUPPORTED, "Could not safely focus verified editor")
+            }
+        }
+        // Android may bind/restart the accessibility input connection asynchronously
+        // when a verified editor receives focus. Wait only before dispatch.
+        fun awaitSession(): InputSession? {
+            val deadline = SystemClock.elapsedRealtime() + 1_200L
+            var observed = onServiceThread { activeInputSession(request) }
+            while (observed == null && SystemClock.elapsedRealtime() < deadline) {
+                Thread.sleep(100)
+                observed = onServiceThread { activeInputSession(request) }
+            }
+            return observed
+        }
+        var observed = awaitSession()
+        if (observed == null && target != null && !target.focused && !tapped &&
+            tapVerifiedEditor(target, request.evidence)) observed = awaitSession()
+        val session = observed ?: return result(DropOutcome.UNSUPPORTED, "No active, eligible input connection for this destination")
+        if (session.reportedCaret == CaretEvidence.SELECTED) return result(DropOutcome.CANCELLED, "Editor contains selected text")
+        // Zero characters before/after; inspect selection offsets only, never text.
+        // Some virtual editors implement selection callbacks but not surrounding
+        // text. Use their session-scoped callback evidence if the query is unavailable.
+        val selection = runCatching { session.connection.getSurroundingText(0, 0, 0) }.getOrNull()
+        val caret = inputConnectionCaret(selection?.selectionStart, selection?.selectionEnd, session.reportedCaret)
+        if (caret == CaretEvidence.SELECTED) return result(DropOutcome.CANCELLED, "Editor contains selected text")
+        if (caret != CaretEvidence.COLLAPSED)
+            return result(DropOutcome.UNSUPPORTED, "Input connection selection is unavailable; no paste dispatched")
         fun sameSession(now: InputSession?) = now != null && now.pkg == session.pkg &&
             now.fieldId == session.fieldId && now.generation == session.generation && now.selection == session.selection
         return onServiceThread {
@@ -130,11 +170,13 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
                 return@onServiceThread result(DropOutcome.CANCELLED, "Input connection changed before paste")
             val clipboard = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
                 ?: return@onServiceThread result(DropOutcome.UNSUPPORTED, "Clipboard unavailable")
+            if (clipChangedDuringAttempt(request.attemptId, request.image))
+                return@onServiceThread result(DropOutcome.CANCELLED, "Clipboard changed since the preceding method; not overwritten")
             val existing = recentClip(request.attemptId, request.image)
             val label = existing?.label ?: "BoltShot-" + java.util.UUID.randomUUID()
             ScreenshotRepository(this).protectUri(request.image)
             if (existing == null) {
-                val prior = findKeyboardChips()
+                val prior = runCatching { findKeyboardChips() }.getOrNull()
                 chipChanges.clear()
                 val writeAt = SystemClock.uptimeMillis()
                 clipboard.setPrimaryClip(ClipData.newUri(contentResolver, label, request.image))
@@ -144,7 +186,9 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
             if (!sameSession(fresh) || !clipboardUnchanged(label))
                 return@onServiceThread result(DropOutcome.COPIED, "Editor or clipboard changed; image kept for manual paste")
             // Unlike ACTION_PASTE this is a direct editor command; Android returns no acknowledgement.
-            fresh!!.connection.performContextMenuAction(android.R.id.paste)
+            // Dispatch through the captured connection, not a newly looked-up
+            // wrapper that could belong to a changed editor.
+            session.connection.performContextMenuAction(android.R.id.paste)
             result(DropOutcome.UNCERTAIN, "Direct Paste command sent to active editor; attachment unverified, screenshot kept")
         } ?: result(DropOutcome.CANCELLED, "Input connection paste timed out before dispatch")
     }
@@ -195,6 +239,9 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
         hitCandidate = null
         clipSession = null
         chipChanges.clear()
+        inputGeneration++
+        selectionGeneration++
+        reportedInputCaret = CaretEvidence.UNKNOWN
         if (ownsRegistration || current == null) lifecycle(state, reason)
     }
 
@@ -298,9 +345,13 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
             val front = applicationWindows(open).firstOrNull()
             val root = front?.root
             val pkg = try { root?.packageName?.toString()?.takeUnless { it == packageName } } finally { root?.recycle() }
-            DropEvidence("insert", packageName = target?.packageName ?: pkg, windowId = target?.windowId ?: front?.id,
+            val destination = target?.packageName ?: pkg
+            val generation = if (target == null && Build.VERSION.SDK_INT >= 33 && destination != null &&
+                inputMethod?.currentInputStarted == true && inputMethod?.currentInputEditorInfo?.packageName == destination)
+                inputGeneration else null
+            DropEvidence("insert", packageName = destination, windowId = target?.windowId ?: front?.id,
                 reason = if (target == null) "Explicit INSERT; no accessible input-focused editor" else "Explicit INSERT at focused editor",
-                observedAtMs = SystemClock.uptimeMillis())
+                observedAtMs = SystemClock.uptimeMillis(), inputSessionGeneration = generation)
         } finally { open.forEach { it.recycle() } }
     } ?: DropEvidence(reason = "Explicit INSERT; foreground inspection unavailable")
 
@@ -355,22 +406,24 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
         val target = targetAt(x, y) ?: return null
         val root = rootForPackage(target.packageName, target.windowId) ?: return null
         try {
-            if (hitBlocked(root, x, y, 0, newScanBudget())) return null
+            if (hitBlocked(root, x, y, 0, newScanBudget(), target)) return null
         } finally { root.recycle() }
         return target
     }
 
     /** Do not route a drop through an unrelated clickable or protected descendant. */
-    private fun hitBlocked(node: AccessibilityNodeInfo, x: Float, y: Float, depth: Int, budget: IntArray): Boolean {
+    private fun hitBlocked(node: AccessibilityNodeInfo, x: Float, y: Float, depth: Int, budget: IntArray, target: DropTarget): Boolean {
         if (depth > MAX_TREE_DEPTH || budget[0]-- <= 0) return true
         if (!node.isVisibleToUser) return false
         val bounds = Rect().also(node::getBoundsInScreen)
         if (!bounds.isEmpty && !bounds.contains(x.toInt(), y.toInt())) return false
         if (node.isPassword || isSensitive(node) || isPasswordInputType(node.inputType)) return true
-        if (isEditor(node)) {
+        val platformEditor = target.focused && isEditor(node, platformFocused = true) &&
+            sameDropTarget(target, node.toDropTarget(target.packageName, platformFocused = true)) && inputFocused(node)
+        if (isEditor(node) || platformEditor) {
             for (i in 0 until node.childCount.coerceAtMost(MAX_CHILDREN)) {
                 val child = node.getChild(i) ?: continue
-                try { if (hitBlocked(child, x, y, depth + 1, budget)) return true } finally { child.recycle() }
+                try { if (hitBlocked(child, x, y, depth + 1, budget, target)) return true } finally { child.recycle() }
             }
             return false
         }
@@ -378,7 +431,7 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
         if (node.isClickable && node.isEnabled && node.childCount == 0 && !bounds.isEmpty) return true
         for (i in 0 until node.childCount.coerceAtMost(MAX_CHILDREN)) {
             val child = node.getChild(i) ?: continue
-            try { if (hitBlocked(child, x, y, depth + 1, budget)) return true } finally { child.recycle() }
+            try { if (hitBlocked(child, x, y, depth + 1, budget, target)) return true } finally { child.recycle() }
         }
         return false
     }
@@ -459,14 +512,14 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
         clipSession?.takeIf { it.attemptId == attemptId && it.uri == uri &&
             SystemClock.elapsedRealtime() - it.writtenAt < 15_000 && clipboardUnchanged(it.label) }
 
+    private fun clipChangedDuringAttempt(attemptId: String, uri: Uri): Boolean =
+        clipSession?.let { it.attemptId == attemptId && it.uri == uri && !clipboardUnchanged(it.label) } == true
+
     private fun refusal(target: DropTarget, reason: String, copied: Boolean = false, fallback: Boolean = false) =
         PasteAttempt(false, 0, target.packageName.orEmpty(), "", false, fallback, copied, reason)
 
     private fun caret(node: AccessibilityNodeInfo): CaretEvidence =
         caretEvidence(node.textSelectionStart, node.textSelectionEnd, node.isShowingHintText)
-
-    private fun selectionSafe(node: AccessibilityNodeInfo): Boolean =
-        methodAllowsCaret(DropMethodIds.SMART, caret(node))
 
     // Inspect emptiness only; never export contents.
     private fun editorEmpty(node: AccessibilityNodeInfo): Boolean =
@@ -543,6 +596,7 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
         withMatching(target) { root, node ->
             if (!methodSafe(node, method, tapped)) return@withMatching false
             val clipboard = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager ?: return@withMatching false
+            if (clipChangedDuringAttempt(attemptId, uri)) return@withMatching false
             val existing = recentClip(attemptId, uri)
             val label = existing?.label ?: "BoltShot-" + java.util.UUID.randomUUID()
             ScreenshotRepository(this).protectUri(uri)
@@ -588,7 +642,22 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
         val prepared = onServiceThread { prepare(target, uri, tapped = tapped, attemptId = attemptId) }
             ?: return refusal(target, "Focused editor changed, selected text or clipboard unavailable before paste")
         // Receiving widgets update accessibility paste actions asynchronously after clipboard changes.
-        Thread.sleep(100)
+        // Discover the capability without dispatching until it is actually exposed.
+        val actionDeadline = SystemClock.elapsedRealtime() + 1_000L
+        while (SystemClock.elapsedRealtime() < actionDeadline) {
+            val available = onServiceThread {
+                var exposed = false
+                val matched = withMatching(prepared.target) { _, fresh ->
+                    if (!fresh.refresh() || !methodSafe(fresh, DropMethodIds.SMART, tapped) ||
+                        !clipboardUnchanged(prepared.label)) return@withMatching false
+                    exposed = fresh.actionList.any { it.id == AccessibilityNodeInfo.ACTION_PASTE }
+                    true
+                }
+                if (!matched) null else exposed
+            }
+            if (available != false) break
+            Thread.sleep(100)
+        }
         return onServiceThread {
             var result: PasteAttempt? = null
             val valid = withMatching(prepared.target) { _, fresh ->
@@ -662,7 +731,7 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
         val priorMenus = if (methodId == DropMethodIds.GESTURE) {
             val menus = onServiceThread { findPasteMenus(target) }
                 ?: return result(DropOutcome.UNSUPPORTED, "Could not inspect current context menus safely")
-            if (menus.any { it.proof != "near_editor" }) return result(DropOutcome.CANCELLED, "A Paste menu is already open; dismiss it before retrying")
+            if (menus.any { it.proof != "near_editor" }) return result(DropOutcome.UNSUPPORTED, "A pre-existing Paste menu cannot be attributed to this gesture; no insertion dispatched")
             menus
         } else emptySet()
         val prepared = onServiceThread { prepare(target, uri, methodId, tapped, attemptId) }
@@ -743,7 +812,11 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
                     DropVerificationState.set(target.packageName.orEmpty(), prepared.before)
                     return result(DropOutcome.SUCCESS, "Paste control activated; verifying attachment")
                 }
-                return result(DropOutcome.CANCELLED, "Paste control or original editor changed before click")
+                // A stale control during redraw is not a dispatched click. Retry
+                // discovery only while the same editor and clipboard remain valid.
+                if (onServiceThread { verifiedFocus(prepared.target, methodId, tapped) &&
+                        noObservedSelectionMenu(prepared.target) && clipboardUnchanged(prepared.label) } != true)
+                    return result(DropOutcome.CANCELLED, "Paste control or original editor changed before click")
             }
             Thread.sleep(100)
         }
@@ -765,12 +838,12 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
         } else {
             val safe = onServiceThread {
                 verifiedFocus(prepared.target, methodId, tapped) &&
-                    clipboardUnchanged(prepared.label) &&
-                    findPasteMenus(prepared.target)?.all { it in priorMenus } == true &&
-                    findSelectionMenus(prepared.target)?.isEmpty() == true
+                    clipboardUnchanged(prepared.label) && noObservedSelectionMenu(prepared.target)
             }
-            if (safe == true) result(DropOutcome.UNSUPPORTED, "No accessible Paste menu; no insertion dispatched")
-            else result(DropOutcome.COPIED, "Paste menu or selection could not be safely verified; image copied for manual paste")
+            // No Paste click was dispatched. Let independently configured methods
+            // revalidate their own prerequisites, even if a popup was not exposed.
+            if (safe == true) result(DropOutcome.UNSUPPORTED, "No unique accessible Paste control; image copied, no insertion dispatched")
+            else result(DropOutcome.CANCELLED, "Editor, selection or clipboard changed; image copied")
         }
     }
 
@@ -825,7 +898,7 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
     }
 
     private fun noObservedSelectionMenu(target: DropTarget): Boolean =
-        findSelectionMenus(target)?.isNotEmpty() != true
+        findSelectionMenus(target)?.any { it.proof != "near_editor" } != true
 
     private fun gestureMenuSafe(target: DropTarget): Boolean {
         var safe = false
@@ -929,6 +1002,7 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
             var level = 0
             var platform = frameworkMenu(node)
             var clipboard = metadataId(node).contains("clipboard")
+            var knownKeyboardLabelInChip = false
             try {
                 while (control != null && level <= 4) {
                     val c = control
@@ -940,16 +1014,21 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
                     clipboard = clipboard || id.contains("clipboard")
                     val bounded = !bounds.isEmpty && bounds.width() <= dp(360) && bounds.height() <= dp(120) &&
                         (area == null || Rect.intersects(area, bounds))
+                    val keyboardProof = keyboard && bounded && keyboardImageControlEvidence(
+                        label in EXPLICIT_IMAGE_PASTE_LABELS, clipboard,
+                        label !in EXPLICIT_IMAGE_PASTE_LABELS && !clipboard && imagePreview(c))
+                    if (keyboardProof && bounds.contains(nodeBounds)) knownKeyboardLabelInChip = true
                     if (bounded && actionable(c)) {
                         val proof = if (keyboard) {
-                            if (label in EXPLICIT_IMAGE_PASTE_LABELS || clipboard || imagePreview(c))
-                                "keyboard_image" else null
+                            if (keyboardProof) "keyboard_image" else null
                         } else if (platform) "platform_menu" else if (popup) "context_popup"
                         else if (bounds.width() <= dp(200) && bounds.height() <= dp(64)) "near_editor" else null
                         if (proof != null && hasSafeAncestors(c)) {
                             matches += ActionRef(c.windowId, pkg, bounds, c.viewIdResourceName, label, proof, c.className?.toString())
+                            break
                         }
-                        break
+                        // A clickable label may lack image metadata while its enclosing
+                        // clipboard chip contains the image preview. Keep inspecting parents.
                     }
                     val next = c.parent
                     if (c !== node) c.recycle()
@@ -959,8 +1038,7 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
                 // A custom popup may expose a small, exact label but omit CLICK.
                 // Its fresh, bounded popup window and visible label are evidence
                 // for a coordinate tap; never do this for arbitrary app text or IME text.
-                if ((if (keyboard) label in EXPLICIT_IMAGE_PASTE_LABELS ||
-                        metadataId(node).contains("clipboard") && imagePreview(node) else popup) &&
+                if ((if (keyboard) knownKeyboardLabelInChip else popup) &&
                     matches.none { it.windowId == node.windowId && it.label == label && Rect.intersects(it.bounds, nodeBounds) } &&
                     nodeBounds.width() <= dp(240) && nodeBounds.height() <= dp(96) && hasSafeAncestors(node)) {
                     matches += ActionRef(node.windowId, pkg, nodeBounds, node.viewIdResourceName, label,
@@ -1024,8 +1102,9 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
                 truncated = true
                 return
             }
-            if ((actionable(current) || ref.coordinateOnly &&
-                sequenceOf(current.text, current.contentDescription).any { knownControlLabel(it?.toString(), setOf(ref.label)) == ref.label }) &&
+            if ((if (ref.coordinateOnly)
+                sequenceOf(current.text, current.contentDescription).any { knownControlLabel(it?.toString(), setOf(ref.label)) == ref.label }
+                else actionable(current)) &&
                 current.isEnabled && current.viewIdResourceName == ref.viewId && current.className?.toString() == ref.className &&
                 current.packageName?.toString() == ref.packageName &&
                 Rect().also(current::getBoundsInScreen) == ref.bounds) {
@@ -1256,10 +1335,10 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
         } finally { if (root !== node) root.recycle() }
     }
 
-    private fun focusInWindow(root: AccessibilityNodeInfo, windowId: Int): AccessibilityNodeInfo? {
+    private fun focusInWindow(root: AccessibilityNodeInfo, windowId: Int, requireEditor: Boolean = true): AccessibilityNodeInfo? {
         val direct = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         if (direct != null) {
-            if (direct.windowId == windowId && isEditor(direct, platformFocused = true)) return direct
+            if (direct.windowId == windowId && (!requireEditor || isEditor(direct, platformFocused = true))) return direct
             if (direct !== root) direct.recycle()
         }
         return root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
@@ -1291,6 +1370,7 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
                 .put("connectionAvailable", ime?.currentInputConnection != null)
                 .put("package", sanitizedIdentifier(info?.packageName))
                 .put("fieldIdAvailable", (info?.fieldId ?: 0) > 0)
+                .put("reportedCaret", if (info != null && !isPasswordInputType(info.inputType)) reportedInputCaret.name else "REDACTED")
                 .put("protected", info?.let { isPasswordInputType(it.inputType) }))
         }
         val windowList = JSONArray()
@@ -1319,7 +1399,10 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
                         entry.put("root", describeNode(root, 0, budget))
                         truncated = truncated || budget[0] <= 0
                         val focus = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                        if (focus != null) try { entry.put("inputFocus", describeNode(focus, 0, intArrayOf(12))) }
+                        if (focus != null) try {
+                            entry.put("inputFocus", if (hasSafeAncestors(focus)) describeNode(focus, 0, intArrayOf(12))
+                                else JSONObject().put("redactedSensitiveBranch", true))
+                        }
                         finally { if (focus !== root) focus.recycle() }
                     }
                 } finally { root.recycle() }
@@ -1347,7 +1430,8 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
             .put("emptyEditor", isEditor(node) && editorEmpty(node))
             .put("actionIds", JSONArray(node.actionList.map { it.id }))
         // Export only allow-listed control categories, never arbitrary labels or text.
-        if (!isEditor(node)) {
+        if (!isEditor(node) && (actionable(node) || frameworkMenu(node) ||
+                node.packageName?.toString() == GBOARD_PACKAGE)) {
             val labels = IMAGE_CHIP_LABELS + setOf("paste", "вставить", "cut", "вырезать", "copy", "копировать",
                 getString(android.R.string.paste).trim().lowercase(java.util.Locale.ROOT))
             sequenceOf(node.contentDescription, node.text).mapNotNull { knownControlLabel(it?.toString(), labels) }
