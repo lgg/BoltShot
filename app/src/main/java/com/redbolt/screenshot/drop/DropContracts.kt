@@ -39,6 +39,8 @@ data class DropEvidence(
     val safeDestination: Boolean = true,
     val observedAtMs: Long = 0,
     val allowIndependent: Boolean = action == "insert" || safeDestination,
+    // Captured at explicit INSERT; an unresolved request must not target a later editor.
+    val inputSessionGeneration: Long? = null,
 )
 
 data class DropRequest(
@@ -54,15 +56,62 @@ fun caretEvidence(start: Int, end: Int, showingHint: Boolean): CaretEvidence = w
     start == -1 && end == -1 && showingHint -> CaretEvidence.EMPTY_HINT
     else -> CaretEvidence.UNKNOWN
 }
+/** Direct input selection query is authoritative; when unsupported, use only
+ * a known report belonging to the same still-current input session. */
+fun inputConnectionCaret(start: Int?, end: Int?, reported: CaretEvidence): CaretEvidence {
+    if (reported == CaretEvidence.SELECTED) return CaretEvidence.SELECTED
+    val queried = if (start != null && end != null) caretEvidence(start, end, false) else CaretEvidence.UNKNOWN
+    return if (queried != CaretEvidence.UNKNOWN) queried
+        else if (reported == CaretEvidence.COLLAPSED) reported else CaretEvidence.UNKNOWN
+}
+
 fun methodAllowsCaret(method: String, caret: CaretEvidence, establishedByTap: Boolean = false): Boolean =
     when (caret) {
         CaretEvidence.SELECTED -> false
-        CaretEvidence.UNKNOWN -> method != DropMethodIds.SMART && establishedByTap
+        CaretEvidence.UNKNOWN -> establishedByTap && method in setOf(DropMethodIds.SMART, DropMethodIds.IME, DropMethodIds.GESTURE)
         else -> true
     }
-/** The same image-chip identity is not fresh unless it disappeared after our write. */
-fun freshKeyboardChip(inOriginalBaseline: Boolean, priorDisappeared: Boolean): Boolean =
-    !inOriginalBaseline || priorDisappeared
+/** A known label alone (e.g. "Image") may be a word suggestion rather than
+ * the image clipboard control. Accept it only with explicit Paste semantics,
+ * clipboard ancestry, or image-preview structure in the bounded control. */
+fun keyboardImageControlEvidence(explicitPasteLabel: Boolean, clipboardAncestry: Boolean, imagePreview: Boolean): Boolean =
+    explicitPasteLabel || clipboardAncestry || imagePreview
+
+/** A reused chip must have disappeared or emitted a change scoped to its own control after our write. */
+fun freshKeyboardChip(inOriginalBaseline: Boolean, priorDisappeared: Boolean, refreshedControl: Boolean = false): Boolean =
+    !inOriginalBaseline || priorDisappeared || refreshedControl
+
+/** Virtual input nodes may omit isEditable; positive editing actions are required. */
+fun editorActionEvidence(editable: Boolean, className: String?, focusable: Boolean, focused: Boolean,
+    textInputType: Boolean, actions: Set<Int>): Boolean {
+    if (editable) return true
+    if (!focusable && !focused) return false
+    val editingAction = android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT in actions ||
+        (focused && android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_SELECTION in actions &&
+            android.view.accessibility.AccessibilityNodeInfo.ACTION_PASTE in actions)
+    return editingAction || className?.endsWith("EditText") == true || (textInputType && focused)
+}
+
+/** Multiple accessibility nodes may describe the same physical control (for
+ * example the floating toolbar's text and clickable parent). Do not merge
+ * separate buttons, windows, owners or labels. Require strong geometric agreement. */
+data class PasteControlIdentity(val windowId: Int, val packageName: String, val label: String,
+    val left: Int, val top: Int, val right: Int, val bottom: Int) {
+    fun sameLocation(other: PasteControlIdentity): Boolean {
+        if (windowId != other.windowId || packageName != other.packageName || label != other.label) return false
+        val w = (minOf(right, other.right) - maxOf(left, other.left)).coerceAtLeast(0).toLong()
+        val h = (minOf(bottom, other.bottom) - maxOf(top, other.top)).coerceAtLeast(0).toLong()
+        val area = (right - left).coerceAtLeast(0).toLong() * (bottom - top).coerceAtLeast(0)
+        val otherArea = (other.right - other.left).coerceAtLeast(0).toLong() * (other.bottom - other.top).coerceAtLeast(0)
+        return minOf(area, otherArea) > 0 && w * h * 5 >= maxOf(area, otherArea) * 4
+    }
+}
+
+/** Match a known control label; never match arbitrary sentences containing "paste". */
+fun knownControlLabel(value: String?, labels: Set<String>): String? {
+    val normalized = value?.trim()?.lowercase(java.util.Locale.ROOT)?.replace(Regex("\\s+"), " ") ?: return null
+    return normalized.takeIf { it in labels }
+}
 
 data class PasteAttempt(
     val accepted: Boolean,
@@ -127,6 +176,8 @@ interface TargetAccess : TargetDetector {
     fun alternativePaste(request: DropRequest, methodId: String): DropResult =
         request.target?.let { alternativePaste(it, request.image, request.mimeType, methodId) }
             ?: DropResult(DropOutcome.UNSUPPORTED, "No verified target", methodId)
+    fun inputConnectionPaste(request: DropRequest): DropResult =
+        DropResult(DropOutcome.UNSUPPORTED, "Android input connection paste unavailable", DropMethodIds.INPUT_CONNECTION)
     fun currentImageNodeCount(packageName: String): Int?
     fun lastDragTarget(): DropTarget?
     fun clearLastDragTarget()

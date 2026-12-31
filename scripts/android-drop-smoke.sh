@@ -10,7 +10,15 @@ adb shell appops set com.lgg.boltshot SYSTEM_ALERT_WINDOW allow
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb logcat -c
-trap 'adb logcat -d > app/build/reports/device-smoke/logcat.txt || true' EXIT
+capture_reports() {
+  adb logcat -d > app/build/reports/device-smoke/logcat.txt || true
+  for report in ci-gesture-diagnostics.json ci-custom-diagnostics.json; do
+    if ! adb exec-out run-as com.lgg.boltshot cat "files/$report" > "app/build/reports/device-smoke/$report"; then
+      rm -f "app/build/reports/device-smoke/$report"
+    fi
+  done
+}
+trap capture_reports EXIT
 run_device_test() {
   local class="$1" report="$2"
   adb shell am force-stop com.lgg.boltshot || return 1

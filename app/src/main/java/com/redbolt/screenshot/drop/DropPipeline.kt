@@ -80,11 +80,12 @@ object DropMethodIds {
     const val IME = "ime" // Keep persisted keyboard setting id.
     const val GESTURE = "gesture"
     const val IME_COMMIT = "ime_commit"
+    const val INPUT_CONNECTION = "input_connection"
     const val SHARE = "share"
     const val CLIPBOARD = "clipboard"
-    val DEFAULT_ORDER = listOf(NATIVE, SMART, IME, GESTURE, IME_COMMIT, SHARE, CLIPBOARD)
+    val DEFAULT_ORDER = listOf(NATIVE, SMART, IME, GESTURE, INPUT_CONNECTION, IME_COMMIT, SHARE, CLIPBOARD)
     val DEFAULT_ENABLED = setOf(NATIVE, SMART)
-    val TARGET_METHODS = setOf(SMART, IME, GESTURE, IME_COMMIT)
+    val TARGET_METHODS = setOf(SMART, IME, GESTURE, INPUT_CONNECTION, IME_COMMIT)
 
     /** Native is possible only as the first enabled method while the pointer is still down. */
     fun shouldStartNative(order: List<String>, forceTracking: Boolean): Boolean =

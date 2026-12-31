@@ -221,15 +221,92 @@ class OverlayDragDeviceTest {
             tap(gestureField.centerX().toFloat(), gestureField.centerY().toFloat())
             val gestureTarget = com.redbolt.screenshot.accessibility.DropAccessibilityService.focusedTarget()
             assertNotNull("Gesture target must be an actual input editor", gestureTarget)
-            val gesture = com.redbolt.screenshot.drop.DropPipelineProvider.create(
-                com.redbolt.screenshot.drop.FileDropDiagnostics(context)).execute(context,
-                com.redbolt.screenshot.drop.DropRequest(item.contentUri(context), item.mimeType, gestureTarget),
-                listOf(com.redbolt.screenshot.drop.DropMethodIds.SMART, com.redbolt.screenshot.drop.DropMethodIds.GESTURE))
-            assertEquals("Missing ACTION_PASTE must fall through to Gesture Paste: " + gesture.reason,
-                com.redbolt.screenshot.drop.DropMethodIds.GESTURE, gesture.methodId)
-            awaitRect("real contextual Paste decoded exact pixels") { it.text?.toString() == "RICH RECEIVED 1 48x32" }
+            val gestureDiagnostic = com.redbolt.screenshot.drop.FileDropDiagnostics(context)
+            gestureDiagnostic.startCapture()
+            try {
+                val gesture = com.redbolt.screenshot.drop.DropPipelineProvider.create(gestureDiagnostic).execute(context,
+                    com.redbolt.screenshot.drop.DropRequest(item.contentUri(context), item.mimeType, gestureTarget),
+                    listOf(com.redbolt.screenshot.drop.DropMethodIds.SMART, com.redbolt.screenshot.drop.DropMethodIds.GESTURE))
+                assertEquals("Missing ACTION_PASTE must fall through to Gesture Paste: " + gesture.reason,
+                    com.redbolt.screenshot.drop.DropMethodIds.GESTURE, gesture.methodId)
+                awaitRect("real contextual Paste decoded exact pixels: " + gesture.outcome + " / " + gesture.reason) {
+                    it.text?.toString() == "RICH RECEIVED 1 48x32"
+                }
+            } finally {
+                java.io.File(context.filesDir, "ci-gesture-diagnostics.json").writeText(gestureDiagnostic.report())
+                gestureDiagnostic.stopCapture()
+            }
             assertEquals("Unverified contextual paste retains screenshot", 1, repository.all().size)
 
+            // App-defined Paste popup with no framework resource id, like the reported failure.
+            shell("am force-stop com.lgg.boltshot.receiver")
+            shell("am start -W -n com.lgg.boltshot.receiver/.DropReceiverActivity --ez rich true --ez hidePaste true --ez customPopup true")
+            val customField = awaitRect("custom popup receiver editor") { it.contentDescription?.toString() == "Controlled image editor" }
+            tap(customField.centerX().toFloat(), customField.centerY().toFloat())
+            val customTarget = com.redbolt.screenshot.accessibility.DropAccessibilityService.focusedTarget()
+            assertNotNull("Custom popup editor must be focused", customTarget)
+            val customDiagnostic = com.redbolt.screenshot.drop.FileDropDiagnostics(context)
+            customDiagnostic.startCapture()
+            try {
+                val customPaste = com.redbolt.screenshot.drop.DropPipelineProvider.create(customDiagnostic).execute(context,
+                    com.redbolt.screenshot.drop.DropRequest(item.contentUri(context), item.mimeType, customTarget),
+                    listOf(com.redbolt.screenshot.drop.DropMethodIds.GESTURE))
+                awaitRect("custom popup Paste decoded exact pixels: " + customPaste.outcome + " / " + customPaste.reason) {
+                    it.text?.toString() == "RICH RECEIVED 1 48x32"
+                }
+            } finally {
+                java.io.File(context.filesDir, "ci-custom-diagnostics.json").writeText(customDiagnostic.report())
+                customDiagnostic.stopCapture()
+            }
+            assertEquals("Custom popup keeps original screenshot", 1, repository.all().size)
+
+            // Android 13 accessibility input connection can invoke the actual paste
+            // command even with no verified accessibility target in the request.
+            shell("am force-stop com.lgg.boltshot.receiver")
+            shell("am start -W -n com.lgg.boltshot.receiver/.DropReceiverActivity --ez rich true --ez keyboard true --ez hideCaret true --ez hidePaste true")
+            val directField = awaitRect("direct input connection editor") { it.contentDescription?.toString() == "Controlled image editor" }
+            tap(directField.centerX().toFloat(), directField.centerY().toFloat())
+            SystemClock.sleep(800)
+            val directAccess = com.redbolt.screenshot.drop.TargetAccessRegistry.active
+                ?: error("Accessibility must be connected")
+            val inputReadyDeadline = SystemClock.elapsedRealtime() + 4_000L
+            var directEvidence = directAccess.explicitEvidence(null)
+            while (directEvidence.inputSessionGeneration == null && SystemClock.elapsedRealtime() < inputReadyDeadline) {
+                SystemClock.sleep(100)
+                directEvidence = directAccess.explicitEvidence(null)
+            }
+            assertEquals("Direct input evidence must match the receiver", "com.lgg.boltshot.receiver", directEvidence.packageName)
+            assertNotNull("Active input session is captured at user INSERT", directEvidence.inputSessionGeneration)
+            val directRequest = com.redbolt.screenshot.drop.DropRequest(item.contentUri(context), item.mimeType, null,
+                directEvidence)
+            // Exercise the truly independent route rather than letting the pipeline resolve a node first.
+            val directPaste = com.redbolt.screenshot.drop.InputConnectionPasteMethod().execute(context, directRequest)
+            assertEquals("Direct connection dispatch must remain uncertain: " + directPaste.reason,
+                com.redbolt.screenshot.drop.DropOutcome.UNCERTAIN, directPaste.outcome)
+            awaitRect("direct input connection pasted exact pixels") { it.text?.toString() == "RICH RECEIVED 1 48x32" }
+            assertEquals("Direct input paste retains screenshot", 1, repository.all().size)
+            // A stale captured input connection must not paste into a new session in
+            // the same foreground application (including the same editor layout).
+            shell("am force-stop com.lgg.boltshot.receiver")
+            shell("am start -W -n com.lgg.boltshot.receiver/.DropReceiverActivity --ez rich true --ez keyboard true --ez hideCaret true --ez hidePaste true")
+            val reopenedField = awaitRect("reopened direct input editor") { it.contentDescription?.toString() == "Controlled image editor" }
+            tap(reopenedField.centerX().toFloat(), reopenedField.centerY().toFloat())
+            SystemClock.sleep(800)
+            val refusedOld = com.redbolt.screenshot.drop.InputConnectionPasteMethod().execute(context, directRequest)
+            assertEquals("Stale explicit input session cannot dispatch", com.redbolt.screenshot.drop.DropOutcome.UNSUPPORTED, refusedOld.outcome)
+            awaitRect("reopened receiver remains empty") { it.text?.toString() == "RICH RECEIVER READY" }
+            val directTarget = directAccess.focusedTarget()
+            assertNotNull("Reopened editor has an actual target for tracked mode", directTarget)
+            val actualDirectTarget = requireNotNull(directTarget)
+            val dragEvidence = directAccess.releaseEvidence((actualDirectTarget.left + actualDirectTarget.right) / 2f,
+                (actualDirectTarget.top + actualDirectTarget.bottom) / 2f, actualDirectTarget)
+            assertTrue("Real editor release is safe", dragEvidence.safeDestination)
+            val dragDirect = com.redbolt.screenshot.drop.DropPipelineProvider.create(
+                com.redbolt.screenshot.drop.FileDropDiagnostics(context)).execute(context,
+                com.redbolt.screenshot.drop.DropRequest(item.contentUri(context), item.mimeType, directTarget, dragEvidence),
+                listOf(com.redbolt.screenshot.drop.DropMethodIds.INPUT_CONNECTION))
+            assertEquals("Direct connection tracked route dispatch", com.redbolt.screenshot.drop.DropOutcome.UNCERTAIN, dragDirect.outcome)
+            awaitRect("direct tracked Paste decoded exact pixels") { it.text?.toString() == "RICH RECEIVED 1 48x32" }
             // Actual InputConnection.commitContent across separate UIDs, with the
             // optional keyboard explicitly selected on this disposable CI emulator.
             shell("ime enable com.lgg.boltshot/com.redbolt.screenshot.ime.BoltShotImageKeyboard")

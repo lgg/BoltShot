@@ -87,6 +87,7 @@ private fun methodTitle(id: String): Int = when (id) {
     DropMethodIds.SMART -> R.string.drop_smart_title
     DropMethodIds.IME -> R.string.drop_ime_title
     DropMethodIds.GESTURE -> R.string.drop_gesture_title
+    DropMethodIds.INPUT_CONNECTION -> R.string.drop_input_connection_title
     DropMethodIds.IME_COMMIT -> R.string.drop_ime_commit_title
     DropMethodIds.SHARE -> R.string.drop_share_title
     else -> R.string.drop_clipboard_title
@@ -96,6 +97,7 @@ private fun methodDescription(id: String): Int = when (id) {
     DropMethodIds.SMART -> R.string.drop_smart_subtitle_on
     DropMethodIds.IME -> R.string.drop_ime_subtitle
     DropMethodIds.GESTURE -> R.string.drop_gesture_subtitle
+    DropMethodIds.INPUT_CONNECTION -> R.string.drop_input_connection_subtitle
     DropMethodIds.IME_COMMIT -> R.string.drop_ime_commit_subtitle
     DropMethodIds.SHARE -> R.string.drop_share_subtitle
     else -> R.string.drop_clipboard_subtitle

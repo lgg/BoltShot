@@ -50,6 +50,41 @@ class DropPipelineTest {
         assertEquals(0, second.calls)
     }
 
+    @Test fun directInputMethodHasIndependentFallbackAndStopsAfterDispatch() {
+        val old = TargetAccessRegistry.active
+        var calls = 0
+        var outcome = DropOutcome.UNSUPPORTED
+        val access = object : TargetAccess {
+            override fun targetAt(x: Float, y: Float): DropTarget? = null
+            override fun focusedTarget(): DropTarget? = null
+            override fun pasteImage(target: DropTarget, uri: Uri, mimeType: String): PasteAttempt? = null
+            override fun currentImageNodeCount(packageName: String): Int? = null
+            override fun lastDragTarget(): DropTarget? = null
+            override fun clearLastDragTarget() = Unit
+            override fun inputConnectionPaste(request: DropRequest): DropResult {
+                calls++
+                assertEquals(null, request.target)
+                assertEquals(42L, request.evidence.inputSessionGeneration)
+                return DropResult(outcome, "direct", DropMethodIds.INPUT_CONNECTION)
+            }
+        }
+        try {
+            TargetAccessRegistry.active = access
+            val clipboard = FakeMethod(DropMethodIds.CLIPBOARD, DropOutcome.COPIED, false)
+            val direct = InputConnectionPasteMethod()
+            val pipeline = DropPipeline(mapOf(direct.id to direct, clipboard.id to clipboard),
+                FakeVerifier(DropOutcome.SUCCESS), RecordingDiagnostics())
+            val explicit = request(null).copy(evidence = DropEvidence("insert", packageName = "test.receiver", inputSessionGeneration = 42L))
+            val order = listOf(direct.id, clipboard.id)
+            assertEquals(DropOutcome.COPIED, pipeline.execute(context, explicit, order).outcome)
+            assertEquals(1, clipboard.calls)
+            outcome = DropOutcome.UNCERTAIN
+            assertEquals(DropOutcome.UNCERTAIN, pipeline.execute(context, explicit, order).outcome)
+            assertEquals(1, clipboard.calls)
+            assertEquals(2, calls)
+        } finally { TargetAccessRegistry.active = old }
+    }
+
     @Test fun noEnabledMethodsHasNoSideEffects() {
         val method = FakeMethod("native", DropOutcome.SUCCESS)
         val result = DropPipeline(mapOf(method.id to method), FakeVerifier(DropOutcome.SUCCESS), RecordingDiagnostics())
@@ -166,10 +201,52 @@ class DropPipelineTest {
         settings.setEnabled("clipboard", true)
         settings.setOrder(listOf("smart", "clipboard", "native", "ime"))
         assertEquals(listOf("smart", "clipboard"), settings.enabledOrder())
-        assertEquals(listOf("smart", "clipboard", "native", "ime", "gesture", "ime_commit", "share"), settings.methods().map { it.id })
+        assertEquals(listOf("smart", "clipboard", "native", "ime", "gesture", "input_connection", "ime_commit", "share"), settings.methods().map { it.id })
         settings.reset()
         assertTrue(settings.methods().first { it.id == "native" }.enabled)
         assertTrue(settings.methods().first { it.id == "smart" }.enabled)
+    }
+
+    @Test fun legacySevenMethodOrderIsPreservedAndNewMethodIsOptIn() {
+        val settings = DropSettings(context)
+        settings.reset()
+        val legacy = listOf("gesture", "clipboard", "ime", "native", "smart", "ime_commit", "share")
+        context.getSharedPreferences("smart_drop_settings", Context.MODE_PRIVATE).edit()
+            .putString("method_order", legacy.joinToString(",")).putBoolean("enabled_gesture", true).apply()
+        assertEquals(legacy + "input_connection", settings.methods().map { it.id })
+        assertEquals(listOf("gesture", "native", "smart"), settings.enabledOrder())
+        settings.setEnabled("input_connection", true)
+        settings.setOrder(listOf("input_connection") + legacy)
+        assertEquals(listOf("input_connection", "gesture", "native", "smart"), DropSettings(context).enabledOrder())
+        settings.reset()
+    }
+
+    @Test fun controlAliasesAreNotMistakenForDistinctPasteButtons() {
+        val paste = PasteControlIdentity(7, "receiver", "paste", 10, 10, 110, 60)
+        assertTrue(paste.sameLocation(paste.copy(left = 12, right = 108)))
+        assertTrue(paste.sameLocation(paste.copy(top = 12, bottom = 58)))
+        assertFalse(paste.sameLocation(paste.copy(left = 111, right = 211)))
+        assertFalse(paste.sameLocation(paste.copy(left = 35, right = 135)))
+        assertFalse(paste.sameLocation(paste.copy(windowId = 8)))
+        assertFalse(paste.sameLocation(paste.copy(packageName = "another")))
+        assertFalse(paste.sameLocation(paste.copy(label = "copy")))
+        assertFalse(paste.sameLocation(paste.copy(left = 20, right = 20)))
+    }
+
+    @Test fun keyboardImageLabelRequiresImageOrClipboardStructureUnlessExplicitPaste() {
+        assertFalse(keyboardImageControlEvidence(false, false, false))
+        assertTrue(keyboardImageControlEvidence(false, true, false))
+        assertTrue(keyboardImageControlEvidence(false, false, true))
+        assertTrue(keyboardImageControlEvidence(true, false, false))
+    }
+
+    @Test fun directInputSelectionUsesOnlyValidCurrentEvidence() {
+        assertEquals(CaretEvidence.COLLAPSED, inputConnectionCaret(0, 0, CaretEvidence.UNKNOWN))
+        assertEquals(CaretEvidence.COLLAPSED, inputConnectionCaret(null, null, CaretEvidence.COLLAPSED))
+        assertEquals(CaretEvidence.UNKNOWN, inputConnectionCaret(null, null, CaretEvidence.UNKNOWN))
+        assertEquals(CaretEvidence.UNKNOWN, inputConnectionCaret(-1, -1, CaretEvidence.EMPTY_HINT))
+        assertEquals(CaretEvidence.SELECTED, inputConnectionCaret(0, 4, CaretEvidence.COLLAPSED))
+        assertEquals(CaretEvidence.SELECTED, inputConnectionCaret(0, 0, CaretEvidence.SELECTED))
     }
 
     @Test fun stackLimitDefaultsToTenAndSupportsOneHundredWithoutUiChanges() {
@@ -344,7 +421,7 @@ class DropPipelineTest {
     @Test fun allExperimentalMethodsCanBeToggledAndReorderedIndependently() {
         val settings = DropSettings(context)
         settings.reset()
-        val custom = listOf(DropMethodIds.IME, DropMethodIds.GESTURE, DropMethodIds.IME_COMMIT, DropMethodIds.SHARE)
+        val custom = listOf(DropMethodIds.IME, DropMethodIds.GESTURE, DropMethodIds.INPUT_CONNECTION, DropMethodIds.IME_COMMIT, DropMethodIds.SHARE)
         custom.forEach { assertFalse(it in settings.enabledOrder()); settings.setEnabled(it, true) }
         settings.setOrder(custom + DropMethodIds.DEFAULT_ORDER)
         assertEquals(custom + listOf(DropMethodIds.NATIVE, DropMethodIds.SMART), DropSettings(context).enabledOrder())
@@ -480,12 +557,30 @@ class DropPipelineTest {
         assertFalse(freshKeyboardChip(inOriginalBaseline = true, priorDisappeared = false))
         assertTrue(freshKeyboardChip(inOriginalBaseline = false, priorDisappeared = false))
         assertTrue(freshKeyboardChip(inOriginalBaseline = true, priorDisappeared = true))
+        assertTrue(freshKeyboardChip(inOriginalBaseline = true, priorDisappeared = false, refreshedControl = true))
+    }
+
+    @Test fun virtualEditorRequiresActualEditingEvidence() {
+        val setText = android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT
+        assertTrue(editorActionEvidence(false, "android.view.View", true, true, false, setOf(setText)))
+        assertTrue(editorActionEvidence(false, "android.view.View", false, true, true, emptySet()))
+        assertFalse(editorActionEvidence(false, "android.widget.Button", true, true, false, emptySet()))
+        assertFalse(editorActionEvidence(false, "android.view.View", true, false, false, emptySet()))
+    }
+
+    @Test fun controlLabelsMustMatchExactlyAndSupportRussian() {
+        val labels = setOf("paste", "вставить", "изображение", "скриншот")
+        assertEquals("paste", knownControlLabel(" Paste ", labels))
+        assertEquals("изображение", knownControlLabel("ИЗОБРАЖЕНИЕ", labels))
+        assertEquals("скриншот", knownControlLabel("Скриншот", labels))
+        assertEquals(null, knownControlLabel("Tap to paste someone else's message", labels))
     }
 
     @Test fun unknownCaretIsMethodSpecificAndSelectedTextAlwaysBlocks() {
         val unknown = caretEvidence(-1, -1, false)
         assertEquals(CaretEvidence.UNKNOWN, unknown)
-        assertFalse(methodAllowsCaret(DropMethodIds.SMART, unknown, true))
+        assertFalse(methodAllowsCaret(DropMethodIds.SMART, unknown))
+        assertTrue(methodAllowsCaret(DropMethodIds.SMART, unknown, true))
         assertFalse(methodAllowsCaret(DropMethodIds.IME, unknown))
         assertTrue(methodAllowsCaret(DropMethodIds.IME, unknown, true))
         assertTrue(methodAllowsCaret(DropMethodIds.GESTURE, unknown, true))
@@ -541,6 +636,13 @@ class DropPipelineTest {
         val json = diagnostics.report()
         assertTrue(json.contains("attempt-4"))
         assertTrue(json.contains("enabledOrder"))
+        diagnostics.recordAttempt(DropResult(DropOutcome.UNSUPPORTED, "No accessible Paste menu", "gesture"),
+            req.copy(attemptId = "attempt-4"), true)
+        assertTrue(diagnostics.report().contains("captureAfterMethod"))
+        diagnostics.recordAttempt(DropResult(DropOutcome.UNSUPPORTED, "No accessible Paste menu", "gesture"),
+            req.copy(attemptId = "not-captured"), false)
+        val entries = org.json.JSONObject(diagnostics.report()).getJSONArray("events")
+        assertFalse(entries.getJSONObject(entries.length() - 1).has("captureAfterMethod"))
         assertFalse(json.contains(secret))
         assertEquals(null, sanitizedIdentifier(secret))
         assertEquals(null, sanitizedIdentifier("/private/path"))

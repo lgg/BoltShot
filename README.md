@@ -79,9 +79,9 @@ In settings you can adjust:
 - **Test prompt** — preview placement without taking a screenshot
 - **Screenshot stack** — capture-only by default (expanded or collapsed), or always-visible bubble, persisted position, lazy disk thumbnails and a 1–100 item limit (default 10)
 - **Stack controls** — independently enable the counter, delete button and swipe-up removal; originals are retained unless auto-delete is explicitly enabled
-- **Drop pipeline** — independently toggle and reorder Native Drag, Smart Drop, Gboard Keyboard Paste, Gesture Paste, optional manually selected image-only Keyboard Commit Content, Share Image, and Clipboard Only. Experimental routes remain opt-in. Ambiguous results stop without retrying to avoid duplicate images.
+- **Drop pipeline** — independently toggle and reorder Native Drag, Smart Drop, Gboard Keyboard Paste, Gesture Paste, Input Connection Paste (Android 13+), optional manually selected image-only Keyboard Commit Content, Share Image, and Clipboard Only. Experimental routes remain opt-in. Ambiguous results stop without retrying to avoid duplicate images.
 
-**How to drag:** expand the bubble, then touch and move directly on a screenshot's image (or hold it briefly and move). Release over a destination supporting images. The buttons below the image are separate: COPY, INSERT, and optional remove; scroll using the control strip or arrow controls. Tracked drag detects an eligible editor beneath release; INSERT uses the current input focus. The original safe editor must be revalidated before automatic paste. Native drag uses Android global image URI drag. Android does not distinguish every rejected drag from a cancellation; neither OS acceptance nor a new image-like accessibility node proves that the receiving app attached this screenshot. Smart Drop returns uncertain after an unverified paste, keeps the screenshot and never automatically retries. Clipboard Only always reports “copied,” never “attached.” ChatGPT and Telegram behavior has not been verified on physical devices; see [Smart Screenshot Drop notes](docs/smart-screenshot-drop.md).
+**How to drag:** expand the bubble, then touch and move directly on a screenshot's image (or hold it briefly and move). Release over a destination supporting images. The buttons below the image are separate: COPY, INSERT, and optional remove; scroll using the control strip or arrow controls. Tracked drag detects an eligible editor beneath release; INSERT uses the current input focus. The original safe editor must be revalidated before automatic paste. Native drag uses Android global image URI drag. Android does not distinguish every rejected drag from a cancellation; neither OS acceptance nor a new image-like accessibility node proves that the receiving app attached this screenshot. Smart Drop returns uncertain after an unverified paste, keeps the screenshot and never automatically retries. Clipboard Only always reports “copied,” never “attached.” Telegram and ChatGPT image insertion is still pending successful physical acceptance; a visibly shown control may not be exposed through Accessibility; see [Smart Screenshot Drop notes](docs/smart-screenshot-drop.md).
 
 Typography: **Doto Rounded SemiBold** for headlines and the floating prompt; **Roboto Mono** for settings body text.
 
@@ -171,15 +171,16 @@ Settings are organized into **General**, **Widget**, **Insertion**, **Diagnostic
 In Widget, choose the floating appearance and turn off **Show usage hints** once familiar with the stack;
 progress and errors remain visible, with completed feedback lasting 3 seconds and errors 10 seconds.
 
-In Insertion, drag the six-dot handle to reorder the seven methods. Disable methods independently.
-Native drag needs first enabled priority while the pointer is down; INSERT cannot start native drag.
+In Insertion, drag the six-dot handle to reorder the eight methods. Disable methods independently.
+Native drag needs first enabled priority while the pointer is down, and **Custom Tracked Insert** must be off. INSERT cannot start native drag. If tracked mode is forced, Native Drag is skipped by design, independently of Accessibility readiness.
+Input Connection Paste is opt-in. On Android 13+ it invokes the active editor's Paste context action without a visible menu or keyboard switch; explicit INSERT can work without a matching editor node when the captured input session and foreground app still match. A drag needs a verified editor and can establish focus through the field before dispatch. Android selection callbacks can supplement missing surrounding-text offsets. Dispatch has no acknowledgement, so it remains uncertain and does not retry.
 An unavailable method advances to the next configured eligible method; an ambiguous paste or native
 drop stops to avoid duplicate images. Clipboard and Share are not attachment confirmation.
 
 If Android says accessibility is enabled but BoltShot is not connected, open Android Accessibility,
 toggle the BoltShot Smart Drop service off/on, and return. Android owns the service binding.
 For a reproducible insertion problem, open **Diagnostics → Start diagnostic capture**, reproduce in the
-receiving app, then return and select **Export sanitized JSON** (or Copy sanitized report). Capture
-is limited to five attempts / five minutes and ends on process restart; no message text, image pixels,
+receiving app (test one method at a time if possible), then return and select **Export sanitized JSON** (or Copy sanitized report). Capture
+is limited to five attempts / five minutes and ends on process restart. The report includes structural snapshots before the attempt and after each target method, including popup and IME windows, safe control-label categories, and input-focus metadata. No message text, image pixels,
 clipboard payloads or private screenshot URI are exported. Review the report before sharing.
 See [Smart Screenshot Drop](docs/smart-screenshot-drop.md) for the method-specific constraints.

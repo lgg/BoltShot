@@ -784,11 +784,13 @@ class MainActivity : ComponentActivity() {
         if (!method.enabled) return "Disabled — skipped"
         val first = dropMethods.firstOrNull { it.enabled }?.id
         if (method.id == DropMethodIds.NATIVE) return when {
-            useCustomTrackingDrag -> "Unavailable: tracked mode is forced"
+            useCustomTrackingDrag -> "Skipped: turn off Custom Tracked Insert to use native drag"
             first != method.id -> "Unavailable: native requires first enabled priority, during live drag"
             else -> "Ready during live drag only; INSERT skips it"
         }
         if (method.id in DropMethodIds.TARGET_METHODS && method.id != DropMethodIds.IME_COMMIT && !DropAccessibilityService.isConnected()) return readiness
+        if (method.id == DropMethodIds.INPUT_CONNECTION && android.os.Build.VERSION.SDK_INT < 33)
+            return "Requires Android 13 or later"
         if (method.id == DropMethodIds.IME_COMMIT) {
             val selected = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
             val component = android.content.ComponentName.unflattenFromString(selected.orEmpty())
