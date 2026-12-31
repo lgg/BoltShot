@@ -92,6 +92,21 @@ fun editorActionEvidence(editable: Boolean, className: String?, focusable: Boole
     return editingAction || className?.endsWith("EditText") == true || (textInputType && focused)
 }
 
+/** Multiple accessibility nodes may describe the same physical control (for
+ * example the floating toolbar's text and clickable parent). Do not merge
+ * separate buttons, windows, owners or labels. Require strong geometric agreement. */
+data class PasteControlIdentity(val windowId: Int, val packageName: String, val label: String,
+    val left: Int, val top: Int, val right: Int, val bottom: Int) {
+    fun sameLocation(other: PasteControlIdentity): Boolean {
+        if (windowId != other.windowId || packageName != other.packageName || label != other.label) return false
+        val w = (minOf(right, other.right) - maxOf(left, other.left)).coerceAtLeast(0).toLong()
+        val h = (minOf(bottom, other.bottom) - maxOf(top, other.top)).coerceAtLeast(0).toLong()
+        val area = (right - left).coerceAtLeast(0).toLong() * (bottom - top).coerceAtLeast(0)
+        val otherArea = (other.right - other.left).coerceAtLeast(0).toLong() * (other.bottom - other.top).coerceAtLeast(0)
+        return minOf(area, otherArea) > 0 && w * h * 5 >= maxOf(area, otherArea) * 4
+    }
+}
+
 /** Match a known control label; never match arbitrary sentences containing "paste". */
 fun knownControlLabel(value: String?, labels: Set<String>): String? {
     val normalized = value?.trim()?.lowercase(java.util.Locale.ROOT)?.replace(Regex("\\s+"), " ") ?: return null

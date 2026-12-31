@@ -221,6 +221,18 @@ class DropPipelineTest {
         settings.reset()
     }
 
+    @Test fun controlAliasesAreNotMistakenForDistinctPasteButtons() {
+        val paste = PasteControlIdentity(7, "receiver", "paste", 10, 10, 110, 60)
+        assertTrue(paste.sameLocation(paste.copy(left = 12, right = 108)))
+        assertTrue(paste.sameLocation(paste.copy(top = 12, bottom = 58)))
+        assertFalse(paste.sameLocation(paste.copy(left = 111, right = 211)))
+        assertFalse(paste.sameLocation(paste.copy(left = 35, right = 135)))
+        assertFalse(paste.sameLocation(paste.copy(windowId = 8)))
+        assertFalse(paste.sameLocation(paste.copy(packageName = "another")))
+        assertFalse(paste.sameLocation(paste.copy(label = "copy")))
+        assertFalse(paste.sameLocation(paste.copy(left = 20, right = 20)))
+    }
+
     @Test fun keyboardImageLabelRequiresImageOrClipboardStructureUnlessExplicitPaste() {
         assertFalse(keyboardImageControlEvidence(false, false, false))
         assertTrue(keyboardImageControlEvidence(false, true, false))

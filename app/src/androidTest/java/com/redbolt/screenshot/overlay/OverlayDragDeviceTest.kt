@@ -221,13 +221,21 @@ class OverlayDragDeviceTest {
             tap(gestureField.centerX().toFloat(), gestureField.centerY().toFloat())
             val gestureTarget = com.redbolt.screenshot.accessibility.DropAccessibilityService.focusedTarget()
             assertNotNull("Gesture target must be an actual input editor", gestureTarget)
-            val gesture = com.redbolt.screenshot.drop.DropPipelineProvider.create(
-                com.redbolt.screenshot.drop.FileDropDiagnostics(context)).execute(context,
-                com.redbolt.screenshot.drop.DropRequest(item.contentUri(context), item.mimeType, gestureTarget),
-                listOf(com.redbolt.screenshot.drop.DropMethodIds.SMART, com.redbolt.screenshot.drop.DropMethodIds.GESTURE))
-            assertEquals("Missing ACTION_PASTE must fall through to Gesture Paste: " + gesture.reason,
-                com.redbolt.screenshot.drop.DropMethodIds.GESTURE, gesture.methodId)
-            awaitRect("real contextual Paste decoded exact pixels") { it.text?.toString() == "RICH RECEIVED 1 48x32" }
+            val gestureDiagnostic = com.redbolt.screenshot.drop.FileDropDiagnostics(context)
+            gestureDiagnostic.startCapture()
+            try {
+                val gesture = com.redbolt.screenshot.drop.DropPipelineProvider.create(gestureDiagnostic).execute(context,
+                    com.redbolt.screenshot.drop.DropRequest(item.contentUri(context), item.mimeType, gestureTarget),
+                    listOf(com.redbolt.screenshot.drop.DropMethodIds.SMART, com.redbolt.screenshot.drop.DropMethodIds.GESTURE))
+                assertEquals("Missing ACTION_PASTE must fall through to Gesture Paste: " + gesture.reason,
+                    com.redbolt.screenshot.drop.DropMethodIds.GESTURE, gesture.methodId)
+                awaitRect("real contextual Paste decoded exact pixels: " + gesture.outcome + " / " + gesture.reason) {
+                    it.text?.toString() == "RICH RECEIVED 1 48x32"
+                }
+            } finally {
+                java.io.File(context.filesDir, "ci-gesture-diagnostics.json").writeText(gestureDiagnostic.report())
+                gestureDiagnostic.stopCapture()
+            }
             assertEquals("Unverified contextual paste retains screenshot", 1, repository.all().size)
 
             // App-defined Paste popup with no framework resource id, like the reported failure.
@@ -237,11 +245,19 @@ class OverlayDragDeviceTest {
             tap(customField.centerX().toFloat(), customField.centerY().toFloat())
             val customTarget = com.redbolt.screenshot.accessibility.DropAccessibilityService.focusedTarget()
             assertNotNull("Custom popup editor must be focused", customTarget)
-            val customPaste = com.redbolt.screenshot.drop.DropPipelineProvider.create(
-                com.redbolt.screenshot.drop.FileDropDiagnostics(context)).execute(context,
-                com.redbolt.screenshot.drop.DropRequest(item.contentUri(context), item.mimeType, customTarget),
-                listOf(com.redbolt.screenshot.drop.DropMethodIds.GESTURE))
-            awaitRect("custom popup Paste decoded exact pixels: " + customPaste.reason) { it.text?.toString() == "RICH RECEIVED 1 48x32" }
+            val customDiagnostic = com.redbolt.screenshot.drop.FileDropDiagnostics(context)
+            customDiagnostic.startCapture()
+            try {
+                val customPaste = com.redbolt.screenshot.drop.DropPipelineProvider.create(customDiagnostic).execute(context,
+                    com.redbolt.screenshot.drop.DropRequest(item.contentUri(context), item.mimeType, customTarget),
+                    listOf(com.redbolt.screenshot.drop.DropMethodIds.GESTURE))
+                awaitRect("custom popup Paste decoded exact pixels: " + customPaste.outcome + " / " + customPaste.reason) {
+                    it.text?.toString() == "RICH RECEIVED 1 48x32"
+                }
+            } finally {
+                java.io.File(context.filesDir, "ci-custom-diagnostics.json").writeText(customDiagnostic.report())
+                customDiagnostic.stopCapture()
+            }
             assertEquals("Custom popup keeps original screenshot", 1, repository.all().size)
 
             // Android 13 accessibility input connection can invoke the actual paste

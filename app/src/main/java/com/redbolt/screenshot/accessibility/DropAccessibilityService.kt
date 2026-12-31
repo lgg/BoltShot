@@ -477,7 +477,33 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
 
     private data class Prepared(val target: DropTarget, val before: Int, val label: String)
     private data class ActionRef(val windowId: Int, val packageName: String, val bounds: Rect, val viewId: String?,
-        val label: String, val proof: String, val className: String?, val coordinateOnly: Boolean = false)
+        val label: String, val proof: String, val className: String?, val coordinateOnly: Boolean = false) {
+        fun identity() = PasteControlIdentity(windowId, packageName, label, bounds.left, bounds.top, bounds.right, bounds.bottom)
+        fun sameControl(other: ActionRef) = identity().sameLocation(other.identity())
+    }
+
+    /** Alias nodes may differ in proof/metadata. Collapse only overlapping
+     * representations of one physical button, preferring a direct click. */
+    private fun canonicalActions(refs: Set<ActionRef>): Set<ActionRef> {
+        val groups = mutableListOf<MutableList<ActionRef>>()
+        for (ref in refs) {
+            val matching = groups.filter { group -> group.all { it.sameControl(ref) } }
+            // Never merge across ambiguous overlapping groups.
+            if (matching.size == 1) matching.single().add(ref) else groups.add(mutableListOf(ref))
+        }
+        fun proofRank(ref: ActionRef) = when (ref.proof) {
+            "platform_menu" -> 0
+            "context_popup", "keyboard_image" -> 1
+            else -> 2
+        }
+        return groups.map { group ->
+            val strongest = group.minBy(::proofRank)
+            group.minWith(compareBy<ActionRef> { it.coordinateOnly }
+                .thenBy(::proofRank)
+                .thenBy { it.bounds.width().toLong() * it.bounds.height() })
+                .copy(proof = strongest.proof)
+        }.toSet()
+    }
     // An attempt can visit Smart, Keyboard and Gesture sequentially. Retain the
     // first pre-write keyboard baseline so a fresh chip made by Smart remains
     // recognizable to Keyboard without overwriting the same clip again.
@@ -777,7 +803,7 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
             }
         }
         var priorChipDisappeared = prior.isEmpty()
-        val deadline = SystemClock.elapsedRealtime() + 3_000L
+        val deadline = SystemClock.elapsedRealtime() + 5_000L
         while (SystemClock.elapsedRealtime() < deadline) {
             val action = onServiceThread {
                 if (!verifiedFocus(prepared.target, methodId, tapped) || !noObservedSelectionMenu(prepared.target)) return@onServiceThread null
@@ -788,7 +814,7 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
                     if (chips.isEmpty()) { priorChipDisappeared = true; return@onServiceThread null }
                     val chip = chips.singleOrNull() ?: return@onServiceThread null
                     val writtenAt = recentClip(attemptId, uri)?.writtenAtUptime ?: return@onServiceThread null
-                    if (!freshKeyboardChip(chip in prior, priorChipDisappeared, refreshedChip(chip, writtenAt))) return@onServiceThread null
+                    if (!freshKeyboardChip(prior.any { it.sameControl(chip) }, priorChipDisappeared, refreshedChip(chip, writtenAt))) return@onServiceThread null
                     chip
                 } else {
                     if (!gestureMenuSafe(prepared.target)) return@onServiceThread null
@@ -802,10 +828,10 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
                         if (!gestureMenuSafe(prepared.target)) return@onServiceThread null
                         findPasteMenu(prepared.target, priorMenus)
                     }
-                    if (fresh != action) return@onServiceThread null
+                    if (fresh == null || !fresh.sameControl(action)) return@onServiceThread null
                     val label = runCatching { (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).primaryClipDescription?.label?.toString() }.getOrNull()
                     if (label != null && label != prepared.label) return@onServiceThread null
-                    clickAction(action, methodId)
+                    clickAction(fresh, methodId)
                 }
                 if (clicked != null) {
                     if (!clicked.accepted()) return result(DropOutcome.UNCERTAIN, "Paste click dispatched but acknowledgement failed; no retry")
@@ -836,13 +862,23 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
             if (reason != null) result(DropOutcome.UNSUPPORTED, "$reason; image copied, no action dispatched")
             else result(DropOutcome.CANCELLED, "Original editor or clipboard changed; image copied")
         } else {
-            val safe = onServiceThread {
-                verifiedFocus(prepared.target, methodId, tapped) &&
-                    clipboardUnchanged(prepared.label) && noObservedSelectionMenu(prepared.target)
+            val reason = onServiceThread {
+                if (!verifiedFocus(prepared.target, methodId, tapped) || !clipboardUnchanged(prepared.label) ||
+                    !noObservedSelectionMenu(prepared.target)) return@onServiceThread null
+                val menus = findPasteMenus(prepared.target)
+                val eligible = menus?.let { freshPasteControls(it, priorMenus) }
+                when {
+                    !gestureMenuSafe(prepared.target) -> "Context menu did not establish a safe caret"
+                    menus == null -> "Context menu accessibility scan incomplete"
+                    menus.isEmpty() -> "No accessible Paste control exposed"
+                    eligible.isNullOrEmpty() -> "Paste control matches the pre-gesture baseline"
+                    (eligible?.size ?: 0) > 1 -> "Multiple distinct accessible Paste controls"
+                    else -> "Paste control discovered but could not be revalidated for dispatch"
+                }
             }
-            // No Paste click was dispatched. Let independently configured methods
-            // revalidate their own prerequisites, even if a popup was not exposed.
-            if (safe == true) result(DropOutcome.UNSUPPORTED, "No unique accessible Paste control; image copied, no insertion dispatched")
+            // No Paste click was dispatched; retain the image and allow independently
+            // configured methods to check their own prerequisites.
+            if (reason != null) result(DropOutcome.UNSUPPORTED, "$reason; image copied, no insertion dispatched")
             else result(DropOutcome.CANCELLED, "Editor, selection or clipboard changed; image copied")
         }
     }
@@ -917,8 +953,16 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
         setOf("cut", "copy", "вырезать", "копировать", getString(android.R.string.cut).trim().lowercase(),
             getString(android.R.string.copy).trim().lowercase()), keyboard = false, target = target)
 
+    private fun freshPasteControls(menus: Set<ActionRef>, baseline: Set<ActionRef>): List<ActionRef> {
+        val fresh = menus.filterNot { menu -> baseline.any { it.sameControl(menu) } }
+        // A newly exposed platform/context popup is stronger evidence than a
+        // generic nearby app label. Distinct verified popup buttons remain ambiguous.
+        val popup = fresh.filter { it.proof != "near_editor" }
+        return popup.ifEmpty { fresh }
+    }
+
     private fun findPasteMenu(target: DropTarget, baseline: Set<ActionRef>): ActionRef? =
-        findPasteMenus(target)?.filterNot { it in baseline }?.singleOrNull()
+        findPasteMenus(target)?.let { freshPasteControls(it, baseline).singleOrNull() }
 
     private fun findPasteMenus(target: DropTarget): Set<ActionRef>? = findActions(
         setOf("paste", "вставить", getString(android.R.string.paste).trim().lowercase()),
@@ -964,7 +1008,7 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
                 } finally { root.recycle() }
             }
         } finally { open.forEach { it.recycle() } }
-        return matches
+        return canonicalActions(matches)
     }
 
     private fun metadataId(node: AccessibilityNodeInfo): String = node.viewIdResourceName.orEmpty().lowercase(java.util.Locale.ROOT)
@@ -989,15 +1033,17 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
 
     private fun scanAction(node: AccessibilityNodeInfo, pkg: String, labels: Set<String>, keyboard: Boolean,
         popup: Boolean, area: Rect?, depth: Int, budget: IntArray, matches: MutableSet<ActionRef>) {
-        if (!node.isVisibleToUser || isSensitive(node) || node.isPassword || isEditor(node) || isPasswordInputType(node.inputType)) return
+        // A popup wrapper can be marked invisible while its child controls are
+        // visible. Do not prune their subtree on the wrapper's visibility alone.
+        if (isSensitive(node) || node.isPassword || isEditor(node) || isPasswordInputType(node.inputType)) return
         val nodeBounds = Rect().also(node::getBoundsInScreen)
-        if (area != null && !nodeBounds.isEmpty && !Rect.intersects(area, nodeBounds)) return
+        if (area != null && node.isVisibleToUser && !nodeBounds.isEmpty && !Rect.intersects(area, nodeBounds)) return
         if (depth > MAX_TREE_DEPTH || budget[0]-- <= 0 || node.childCount > MAX_CHILDREN) {
             budget[0] = 0
             return
         }
         val label = sequenceOf(node.contentDescription, node.text).mapNotNull { knownControlLabel(it?.toString(), labels) }.firstOrNull()
-        if (label != null && node.isEnabled && !nodeBounds.isEmpty) {
+        if (label != null && node.isVisibleToUser && node.isEnabled && !nodeBounds.isEmpty) {
             var control: AccessibilityNodeInfo? = node
             var level = 0
             var platform = frameworkMenu(node)
@@ -1070,7 +1116,8 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
                 try {
                     if (!control.refresh() || Rect().also(control::getBoundsInScreen) != expected.bounds ||
                         !control.isEnabled || !control.isVisibleToUser ||
-                        (!actionable(control) && !expected.coordinateOnly) || control.isEditable || control.isPassword || isSensitive(control) || !hasSafeAncestors(control)) return null
+                        (!actionable(control) && !expected.coordinateOnly) || control.isEditable || control.isPassword ||
+                        isSensitive(control) || !hasSafeAncestors(control) || !hasControlLabel(control, expected.label)) return null
                     val x = expected.bounds.exactCenterX()
                     val y = expected.bounds.exactCenterY()
                     if (ScreenshotOverlay.coversPoint(x, y)) return null
@@ -1091,13 +1138,27 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
         } finally { open.forEach { it.recycle() } }
     }
 
+    /** Recheck the exact allow-listed label on the same bounded control immediately
+     * before dispatch, including text exposed by a descendant of a clickable parent. */
+    private fun hasControlLabel(node: AccessibilityNodeInfo, label: String, depth: Int = 0): Boolean {
+        if (depth > 4 || node.isEditable || node.isPassword || isSensitive(node) ||
+            isPasswordInputType(node.inputType)) return false
+        if (node.isVisibleToUser && sequenceOf(node.text, node.contentDescription)
+                .any { knownControlLabel(it?.toString(), setOf(label)) == label }) return true
+        for (index in 0 until node.childCount.coerceAtMost(16)) {
+            val child = node.getChild(index) ?: continue
+            try { if (hasControlLabel(child, label, depth + 1)) return true } finally { child.recycle() }
+        }
+        return false
+    }
+
     private fun findActionNode(node: AccessibilityNodeInfo, ref: ActionRef, depth: Int, budget: IntArray): AccessibilityNodeInfo? {
         val matches = mutableListOf<AccessibilityNodeInfo>()
         var truncated = false
         fun collect(current: AccessibilityNodeInfo, level: Int) {
-            if (!current.isVisibleToUser || current.isEditable || current.isPassword || isSensitive(current)) return
+            if (current.isEditable || current.isPassword || isSensitive(current) || isPasswordInputType(current.inputType)) return
             val bounds = Rect().also(current::getBoundsInScreen)
-            if (!bounds.isEmpty && !Rect.intersects(bounds, ref.bounds)) return
+            if (current.isVisibleToUser && !bounds.isEmpty && !Rect.intersects(bounds, ref.bounds)) return
             if (level > MAX_TREE_DEPTH || budget[0]-- <= 0 || current.childCount > MAX_CHILDREN) {
                 truncated = true
                 return
@@ -1105,11 +1166,14 @@ class DropAccessibilityService : AccessibilityService(), TargetAccess {
             if ((if (ref.coordinateOnly)
                 sequenceOf(current.text, current.contentDescription).any { knownControlLabel(it?.toString(), setOf(ref.label)) == ref.label }
                 else actionable(current)) &&
-                current.isEnabled && current.viewIdResourceName == ref.viewId && current.className?.toString() == ref.className &&
+                current.isVisibleToUser && current.isEnabled && current.viewIdResourceName == ref.viewId && current.className?.toString() == ref.className &&
                 current.packageName?.toString() == ref.packageName &&
-                Rect().also(current::getBoundsInScreen) == ref.bounds) {
-                @Suppress("DEPRECATION")
-                matches.add(AccessibilityNodeInfo.obtain(current))
+                Rect().also(current::getBoundsInScreen) == ref.bounds &&
+                hasControlLabel(current, ref.label)) {
+                if (matches.none { it == current }) {
+                    @Suppress("DEPRECATION")
+                    matches.add(AccessibilityNodeInfo.obtain(current))
+                }
             }
             if (matches.size > 1) return
             for (index in 0 until current.childCount) {
