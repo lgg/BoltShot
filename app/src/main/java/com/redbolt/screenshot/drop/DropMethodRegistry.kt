@@ -75,6 +75,15 @@ class GesturePasteMethod : DropMethod {
     }
 }
 
+/** Direct editor context action (Android 13+); independent of menu-node detection or selected keyboard. */
+class InputConnectionPasteMethod : DropMethod {
+    override val id = DropMethodIds.INPUT_CONNECTION
+    override val handlesMissingTarget = true
+    override fun execute(context: Context, request: DropRequest): DropResult =
+        TargetAccessRegistry.active?.inputConnectionPaste(request)
+            ?: DropResult(DropOutcome.UNSUPPORTED, missingAccessibility(context), id)
+}
+
 class ImeCommitMethod : DropMethod {
     override val id = DropMethodIds.IME_COMMIT
     override val handlesMissingTarget = true
@@ -155,7 +164,7 @@ object DropVerificationState {
 
 class DropMethodCatalog {
     private val methods: Map<String, DropMethod> = listOf(
-        NativeDropMethod(), SmartPasteMethod(), KeyboardInsertMethod(), GesturePasteMethod(), ImeCommitMethod(), ShareImageMethod(), ClipboardOnlyMethod(),
+        NativeDropMethod(), SmartPasteMethod(), KeyboardInsertMethod(), GesturePasteMethod(), InputConnectionPasteMethod(), ImeCommitMethod(), ShareImageMethod(), ClipboardOnlyMethod(),
     ).associateBy(DropMethod::id)
     fun get(id: String): DropMethod? = methods[id]
     fun all(): Map<String, DropMethod> = methods
@@ -188,7 +197,7 @@ class FileDropDiagnostics(context: Context) : DropDiagnostics {
     }
 
     override fun recordAttempt(result: DropResult, request: DropRequest, usedFallback: Boolean) {
-        append(entry(result, request.target?.packageName ?: request.evidence.packageName, usedFallback)
+        val report = entry(result, request.target?.packageName ?: request.evidence.packageName, usedFallback)
             .put("attempt", request.attemptId).put("action", request.evidence.action)
             .put("phase", when (result.outcome) {
                 DropOutcome.UNSUPPORTED, DropOutcome.FAILED -> "no_insertion_dispatched"
@@ -196,7 +205,13 @@ class FileDropDiagnostics(context: Context) : DropDiagnostics {
                 DropOutcome.COPIED -> "clipboard_only"
                 DropOutcome.SHARE_STARTED -> "chooser_requested"
                 else -> "dispatched_or_uncertain"
-            }))
+            })
+        if (result.methodId in DropMethodIds.TARGET_METHODS && capturedAttempt(request.attemptId)) {
+            val tree = runCatching { TargetAccessRegistry.active?.captureDiagnostics(request) }
+                .onFailure { reportFailure(it) }.getOrNull()
+            report.put("captureAfterMethod", tree ?: JSONObject().put("unavailable", "Service disconnected or tree unavailable"))
+        }
+        append(report)
     }
 
     override fun beginAttempt(request: DropRequest, enabledOrder: List<String>) {
@@ -214,7 +229,7 @@ class FileDropDiagnostics(context: Context) : DropDiagnostics {
         if (target != null) report.put("target", JSONObject().put("windowId", target.windowId)
             .put("bounds", JSONArray(listOf(target.left, target.top, target.right, target.bottom)))
             .put("focused", target.focused).put("viewId", sanitizedIdentifier(target.viewId)))
-        if (e.action in setOf("drag", "insert", "native") && claimCapture()) {
+        if (e.action in setOf("drag", "insert", "native") && claimCapture(request.attemptId)) {
             val tree = runCatching { TargetAccessRegistry.active?.captureDiagnostics(request) }
                 .onFailure { reportFailure(it) }.getOrNull()
             report.put("capture", tree ?: JSONObject().put("unavailable", "Service disconnected or tree unavailable"))
@@ -248,7 +263,7 @@ class FileDropDiagnostics(context: Context) : DropDiagnostics {
     }
 
     fun report(): String = synchronized(lock) {
-        JSONObject().put("schema", 2).put("generatedAt", System.currentTimeMillis())
+        JSONObject().put("schema", 3).put("generatedAt", System.currentTimeMillis())
             .put("appVersion", app.packageManager.getPackageInfo(app.packageName, 0).versionName)
             .put("androidSdk", android.os.Build.VERSION.SDK_INT)
             .put("service", com.redbolt.screenshot.accessibility.DropAccessibilityService.readiness(app))
@@ -259,12 +274,21 @@ class FileDropDiagnostics(context: Context) : DropDiagnostics {
     fun startCapture() = synchronized(captureLock) {
         captureUntil = SystemClock.elapsedRealtime() + 5 * 60_000L
         remaining = 5
+        capturedAttempts.clear()
         changes.update { it + 1 }
     }
-    fun stopCapture() = synchronized(captureLock) { captureUntil = 0; remaining = 0; changes.update { it + 1 } }
+    fun stopCapture() = synchronized(captureLock) { captureUntil = 0; remaining = 0; capturedAttempts.clear(); changes.update { it + 1 } }
     fun captureActive(): Boolean = synchronized(captureLock) { remaining > 0 && SystemClock.elapsedRealtime() < captureUntil }
-    private fun claimCapture(): Boolean = synchronized(captureLock) {
-        if (!captureActive()) false else { remaining--; changes.update { it + 1 }; true }
+    private fun claimCapture(attemptId: String): Boolean = synchronized(captureLock) {
+        if (!captureActive()) false else {
+            remaining--
+            capturedAttempts.add(attemptId)
+            changes.update { it + 1 }
+            true
+        }
+    }
+    private fun capturedAttempt(attemptId: String): Boolean = synchronized(captureLock) {
+        SystemClock.elapsedRealtime() < captureUntil && attemptId in capturedAttempts
     }
 
     private fun read(): List<JSONObject> {
@@ -295,8 +319,9 @@ class FileDropDiagnostics(context: Context) : DropDiagnostics {
         private val captureLock = Any()
         private var captureUntil = 0L
         private var remaining = 0
+        private val capturedAttempts = mutableSetOf<String>()
         private const val MAX_ENTRIES = 100
-        private const val MAX_REPORT_CHARS = 140_000
+        private const val MAX_REPORT_CHARS = 650_000
         private const val RETENTION_MS = 7L * 24L * 60L * 60L * 1000L
         fun reportFailure(e: Throwable) { error.value = "Diagnostic storage failed: ${e.javaClass.simpleName}" }
     }

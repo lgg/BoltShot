@@ -344,7 +344,7 @@ class DropPipelineTest {
     @Test fun allExperimentalMethodsCanBeToggledAndReorderedIndependently() {
         val settings = DropSettings(context)
         settings.reset()
-        val custom = listOf(DropMethodIds.IME, DropMethodIds.GESTURE, DropMethodIds.IME_COMMIT, DropMethodIds.SHARE)
+        val custom = listOf(DropMethodIds.IME, DropMethodIds.GESTURE, DropMethodIds.INPUT_CONNECTION, DropMethodIds.IME_COMMIT, DropMethodIds.SHARE)
         custom.forEach { assertFalse(it in settings.enabledOrder()); settings.setEnabled(it, true) }
         settings.setOrder(custom + DropMethodIds.DEFAULT_ORDER)
         assertEquals(custom + listOf(DropMethodIds.NATIVE, DropMethodIds.SMART), DropSettings(context).enabledOrder())
@@ -480,12 +480,30 @@ class DropPipelineTest {
         assertFalse(freshKeyboardChip(inOriginalBaseline = true, priorDisappeared = false))
         assertTrue(freshKeyboardChip(inOriginalBaseline = false, priorDisappeared = false))
         assertTrue(freshKeyboardChip(inOriginalBaseline = true, priorDisappeared = true))
+        assertTrue(freshKeyboardChip(inOriginalBaseline = true, priorDisappeared = false, refreshedControl = true))
+    }
+
+    @Test fun virtualEditorRequiresActualEditingEvidence() {
+        val setText = android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT
+        assertTrue(editorActionEvidence(false, "android.view.View", true, true, false, setOf(setText)))
+        assertTrue(editorActionEvidence(false, "android.view.View", false, true, true, emptySet()))
+        assertFalse(editorActionEvidence(false, "android.widget.Button", true, true, false, emptySet()))
+        assertFalse(editorActionEvidence(false, "android.view.View", true, false, false, emptySet()))
+    }
+
+    @Test fun controlLabelsMustMatchExactlyAndSupportRussian() {
+        val labels = setOf("paste", "вставить", "изображение", "скриншот")
+        assertEquals("paste", knownControlLabel(" Paste ", labels))
+        assertEquals("изображение", knownControlLabel("ИЗОБРАЖЕНИЕ", labels))
+        assertEquals("скриншот", knownControlLabel("Скриншот", labels))
+        assertEquals(null, knownControlLabel("Tap to paste someone else's message", labels))
     }
 
     @Test fun unknownCaretIsMethodSpecificAndSelectedTextAlwaysBlocks() {
         val unknown = caretEvidence(-1, -1, false)
         assertEquals(CaretEvidence.UNKNOWN, unknown)
-        assertFalse(methodAllowsCaret(DropMethodIds.SMART, unknown, true))
+        assertFalse(methodAllowsCaret(DropMethodIds.SMART, unknown))
+        assertTrue(methodAllowsCaret(DropMethodIds.SMART, unknown, true))
         assertFalse(methodAllowsCaret(DropMethodIds.IME, unknown))
         assertTrue(methodAllowsCaret(DropMethodIds.IME, unknown, true))
         assertTrue(methodAllowsCaret(DropMethodIds.GESTURE, unknown, true))
@@ -541,6 +559,13 @@ class DropPipelineTest {
         val json = diagnostics.report()
         assertTrue(json.contains("attempt-4"))
         assertTrue(json.contains("enabledOrder"))
+        diagnostics.recordAttempt(DropResult(DropOutcome.UNSUPPORTED, "No accessible Paste menu", "gesture"),
+            req.copy(attemptId = "attempt-4"), true)
+        assertTrue(diagnostics.report().contains("captureAfterMethod"))
+        diagnostics.recordAttempt(DropResult(DropOutcome.UNSUPPORTED, "No accessible Paste menu", "gesture"),
+            req.copy(attemptId = "not-captured"), false)
+        val entries = org.json.JSONObject(diagnostics.report()).getJSONArray("events")
+        assertFalse(entries.getJSONObject(entries.length() - 1).has("captureAfterMethod"))
         assertFalse(json.contains(secret))
         assertEquals(null, sanitizedIdentifier(secret))
         assertEquals(null, sanitizedIdentifier("/private/path"))

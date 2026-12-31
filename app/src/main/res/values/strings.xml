@@ -52,8 +52,10 @@
     <string name="stack_auto_delete_title">DELETE AFTER ATTACHMENT</string>
     <string name="stack_auto_delete_subtitle">Off by default; originals remain in private storage</string>
     <string name="stack_limit_title">STACK LIMIT — %1$d</string>
+    <string name="drop_input_connection_title">INPUT CONNECTION PASTE (EXPERIMENTAL)</string>
+    <string name="drop_input_connection_subtitle">Android 13+ direct Paste command to the active editor, without searching for menu controls or changing keyboards. Requires Accessibility.</string>
     <string name="custom_drag_title">CUSTOM TRACKED INSERT (EXPERIMENTAL)</string>
-    <string name="custom_drag_subtitle">Tracks your finger and outlines an eligible editable field, then tries configured methods on release. Normally native drag starts first; this switch forces custom tracking.</string>
+    <string name="custom_drag_subtitle">Tracks your finger and outlines an eligible editable field, then tries configured methods on release. When enabled, native drag is skipped. Turn this off and rank Native Image Drag first to use Android native drag.</string>
     <string name="stack_clear_button">CLEAR SCREENSHOT STACK AND STORED ORIGINALS</string>
     <string name="drop_reset_button">RESET DROP METHODS TO DEFAULTS</string>
     <string name="drop_diagnostics_clear_button">CLEAR DROP DIAGNOSTICS</string>

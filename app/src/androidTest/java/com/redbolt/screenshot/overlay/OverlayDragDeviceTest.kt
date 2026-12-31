@@ -230,6 +230,36 @@ class OverlayDragDeviceTest {
             awaitRect("real contextual Paste decoded exact pixels") { it.text?.toString() == "RICH RECEIVED 1 48x32" }
             assertEquals("Unverified contextual paste retains screenshot", 1, repository.all().size)
 
+            // App-defined Paste popup with no framework resource id, like the reported failure.
+            shell("am force-stop com.lgg.boltshot.receiver")
+            shell("am start -W -n com.lgg.boltshot.receiver/.DropReceiverActivity --ez rich true --ez hidePaste true --ez customPopup true")
+            val customField = awaitRect("custom popup receiver editor") { it.contentDescription?.toString() == "Controlled image editor" }
+            tap(customField.centerX().toFloat(), customField.centerY().toFloat())
+            val customTarget = com.redbolt.screenshot.accessibility.DropAccessibilityService.focusedTarget()
+            assertNotNull("Custom popup editor must be focused", customTarget)
+            val customPaste = com.redbolt.screenshot.drop.DropPipelineProvider.create(
+                com.redbolt.screenshot.drop.FileDropDiagnostics(context)).execute(context,
+                com.redbolt.screenshot.drop.DropRequest(item.contentUri(context), item.mimeType, customTarget),
+                listOf(com.redbolt.screenshot.drop.DropMethodIds.GESTURE))
+            awaitRect("custom popup Paste decoded exact pixels: " + customPaste.reason) { it.text?.toString() == "RICH RECEIVED 1 48x32" }
+            assertEquals("Custom popup keeps original screenshot", 1, repository.all().size)
+
+            // Android 13 accessibility input connection can invoke the actual paste
+            // command even with no verified accessibility target in the request.
+            shell("am force-stop com.lgg.boltshot.receiver")
+            shell("am start -W -n com.lgg.boltshot.receiver/.DropReceiverActivity --ez rich true --ez keyboard true --ez hideCaret true --ez hidePaste true")
+            val directField = awaitRect("direct input connection editor") { it.contentDescription?.toString() == "Controlled image editor" }
+            tap(directField.centerX().toFloat(), directField.centerY().toFloat())
+            SystemClock.sleep(800)
+            val directRequest = com.redbolt.screenshot.drop.DropRequest(item.contentUri(context), item.mimeType, null,
+                com.redbolt.screenshot.drop.DropEvidence("insert", packageName = "com.lgg.boltshot.receiver"))
+            val directPaste = com.redbolt.screenshot.drop.DropPipelineProvider.create(
+                com.redbolt.screenshot.drop.FileDropDiagnostics(context)).execute(context, directRequest,
+                listOf(com.redbolt.screenshot.drop.DropMethodIds.INPUT_CONNECTION))
+            assertEquals("Direct connection dispatch must remain uncertain: " + directPaste.reason,
+                com.redbolt.screenshot.drop.DropOutcome.UNCERTAIN, directPaste.outcome)
+            awaitRect("direct input connection pasted exact pixels") { it.text?.toString() == "RICH RECEIVED 1 48x32" }
+            assertEquals("Direct input paste retains screenshot", 1, repository.all().size)
             // Actual InputConnection.commitContent across separate UIDs, with the
             // optional keyboard explicitly selected on this disposable CI emulator.
             shell("ime enable com.lgg.boltshot/com.redbolt.screenshot.ime.BoltShotImageKeyboard")

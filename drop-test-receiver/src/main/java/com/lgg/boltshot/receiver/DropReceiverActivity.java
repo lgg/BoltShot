@@ -138,6 +138,26 @@ public final class DropReceiverActivity extends Activity {
                 return payload;
             }
         });
+        if (getIntent().getBooleanExtra("customPopup", false)) {
+            editor.setOnLongClickListener(view -> {
+                // App-defined popup, deliberately without android:id/paste or a MenuItem class.
+                int densityWidth = (int) (140 * getResources().getDisplayMetrics().density);
+                int densityHeight = (int) (48 * getResources().getDisplayMetrics().density);
+                TextView paste = new TextView(this);
+                paste.setText("Paste");
+                paste.setGravity(Gravity.CENTER);
+                paste.setTextSize(18);
+                paste.setTextColor(Color.WHITE);
+                paste.setBackgroundColor(Color.DKGRAY);
+                android.widget.PopupWindow popup = new android.widget.PopupWindow(paste, densityWidth, densityHeight, false);
+                paste.setOnClickListener(v -> {
+                    popup.dismiss();
+                    editor.onTextContextMenuItem(android.R.id.paste);
+                });
+                popup.showAsDropDown(editor, 0, -editor.getHeight() - densityHeight);
+                return true;
+            });
+        }
         editor.requestFocus();
         editor.setSelection(0);
     }

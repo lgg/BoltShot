@@ -57,12 +57,29 @@ fun caretEvidence(start: Int, end: Int, showingHint: Boolean): CaretEvidence = w
 fun methodAllowsCaret(method: String, caret: CaretEvidence, establishedByTap: Boolean = false): Boolean =
     when (caret) {
         CaretEvidence.SELECTED -> false
-        CaretEvidence.UNKNOWN -> method != DropMethodIds.SMART && establishedByTap
+        CaretEvidence.UNKNOWN -> establishedByTap && method in setOf(DropMethodIds.SMART, DropMethodIds.IME, DropMethodIds.GESTURE)
         else -> true
     }
-/** The same image-chip identity is not fresh unless it disappeared after our write. */
-fun freshKeyboardChip(inOriginalBaseline: Boolean, priorDisappeared: Boolean): Boolean =
-    !inOriginalBaseline || priorDisappeared
+/** A reused chip must have disappeared or emitted a change scoped to its own control after our write. */
+fun freshKeyboardChip(inOriginalBaseline: Boolean, priorDisappeared: Boolean, refreshedControl: Boolean = false): Boolean =
+    !inOriginalBaseline || priorDisappeared || refreshedControl
+
+/** Virtual input nodes may omit isEditable; positive editing actions are required. */
+fun editorActionEvidence(editable: Boolean, className: String?, focusable: Boolean, focused: Boolean,
+    textInputType: Boolean, actions: Set<Int>): Boolean {
+    if (editable) return true
+    if (!focusable && !focused) return false
+    val editingAction = android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT in actions ||
+        (focused && android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_SELECTION in actions &&
+            android.view.accessibility.AccessibilityNodeInfo.ACTION_PASTE in actions)
+    return editingAction || className?.endsWith("EditText") == true || (textInputType && focused)
+}
+
+/** Match a known control label; never match arbitrary sentences containing "paste". */
+fun knownControlLabel(value: String?, labels: Set<String>): String? {
+    val normalized = value?.trim()?.lowercase(java.util.Locale.ROOT)?.replace(Regex("\\s+"), " ") ?: return null
+    return normalized.takeIf { it in labels }
+}
 
 data class PasteAttempt(
     val accepted: Boolean,
@@ -127,6 +144,8 @@ interface TargetAccess : TargetDetector {
     fun alternativePaste(request: DropRequest, methodId: String): DropResult =
         request.target?.let { alternativePaste(it, request.image, request.mimeType, methodId) }
             ?: DropResult(DropOutcome.UNSUPPORTED, "No verified target", methodId)
+    fun inputConnectionPaste(request: DropRequest): DropResult =
+        DropResult(DropOutcome.UNSUPPORTED, "Android input connection paste unavailable", DropMethodIds.INPUT_CONNECTION)
     fun currentImageNodeCount(packageName: String): Int?
     fun lastDragTarget(): DropTarget?
     fun clearLastDragTarget()
